@@ -1,7 +1,9 @@
 import { loadIfUnchanged } from './documentNavigation'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { buildFromDesign, normalizeDesign, outlineBrief } from '../core/aiDesign'
-import { assemble, kitLevels, type Placement } from '../core/assemble'
+import { assemble, kitLevels, type Kit, type Placement } from '../core/assemble'
+import { kitNeeds, nextKey, placementKey, unresolvedNeeds, type BlockTrace } from '../core/kitMatch'
+import { HEADING_ROLES, roleDef, type RoleId } from '../core/roles'
 import { normalizeBlocks } from '../core/blocks'
 import { compileDoc } from '../core/compiler'
 import { copyLevels, copyToMarkdown, levelCounts, limitLevels, normalizeCopyText, parseCopy, type Copy } from '../core/copy'
@@ -14,7 +16,9 @@ import { extractSlots } from '../core/slots'
 import { templateTheme } from '../core/templateFill'
 import type { Block, Doc } from '../core/types'
 import { api, assetRef, type AiStatus, type Asset, type Template } from './api'
-import { kitCandidates, KitPicker, layoutOptions, resolveKit, useComponents, type KitChoice } from './KitPicker'
+import { BlockTuner } from './BlockTuner'
+import { builtinCandidate, KitMatch } from './KitMatch'
+import { chosenOf, kitCandidates, KitPicker, layoutOptions, resolveKit, useComponents, type Candidate, type KitChoice } from './KitPicker'
 import { Modal } from './Modal'
 import { PhotoPlanner, type PhotoGroup } from './PhotoPlanner'
 import { PlanIssues } from './PlanIssues'
@@ -41,12 +45,24 @@ interface Variant {
   /** 内置版式的配方序号（可切换主题） */
   recipe?: number
   warnings?: string[]
+  /** 套用模板的结果：每个模块的来历，用于逐块调整 */
+  trace?: BlockTrace[]
+}
+
+/** 上一次套用模板的输入：逐块调整时只换模块或版式，照片位置不变 */
+interface KitRun {
+  copy: Copy
+  placements: Placement[]
+  captions: string[]
+  theme?: ReturnType<typeof templateTheme>
+  ratios: Record<string, number>
+  usedAi: boolean
 }
 
 /** 测量模块里图片的高宽比：新照片按原比例裁切，细长的花边图不会被当成照片位 */
-async function measureRatios(blocks: Block[]): Promise<Record<string, number>> {
+async function measureRatios(blocks: Block[], known: Record<string, number> = {}): Promise<Record<string, number>> {
   const srcs = new Set<string>()
-  for (const b of blocks) if (b.type === 'html') for (const s of extractSlots(b.props.html)) if (s.kind === 'image' && s.src) srcs.add(s.src)
+  for (const b of blocks) if (b.type === 'html') for (const s of extractSlots(b.props.html)) if (s.kind === 'image' && s.src && !(s.src in known)) srcs.add(s.src)
   const out: Record<string, number> = {}
   await Promise.all(
     [...srcs].slice(0, 120).map(
@@ -90,8 +106,14 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
   const [picked, setPicked] = useState<string[]>(initialTemplates ?? [])
   const [pickedComps, setPickedComps] = useState<string[]>([])
   const [choice, setChoice] = useState<KitChoice>({})
+  /** 匹配预览里补上的模块 */
+  const [extra, setExtra] = useState<Candidate[]>([])
   const comps = useComponents()
   const [tplDocs, setTplDocs] = useState<Variant[]>([])
+  const kitRun = useRef<KitRun | null>(null)
+  const [tuning, setTuning] = useState(false)
+  /** 锁定的版块：role:标准名称、place:照片组 */
+  const [locks, setLocks] = useState<Set<string>>(new Set())
   /** 用户对照片的描述（按素材 id），用作图注，也发给 AI 帮助把照片放到对应段落 */
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [groups, setGroups] = useState<PhotoGroup[]>([])
@@ -117,7 +139,12 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
   }, [])
   const aiOn = !!ai?.enabled && useAi
 
-  const cands = useMemo(() => kitCandidates(templates, picked, comps, pickedComps), [templates, picked, comps, pickedComps])
+  // 从模板里提取的模块随模板走：取消勾选模板后不再使用
+  const liveExtra = useMemo(() => extra.filter((c) => {
+    const from = c.key.match(/^x:[^:]+:t:([^:]+):/)?.[1]
+    return !from || picked.includes(from)
+  }), [extra, picked])
+  const cands = useMemo(() => [...kitCandidates(templates, picked, comps, pickedComps), ...liveExtra], [templates, picked, comps, pickedComps, liveExtra])
   const kit = useMemo(() => resolveKit(cands, choice), [cands, choice])
   const kitMode = Object.keys(kit).length > 0
   const units = useMemo<PhotoUnit[]>(() => {
@@ -172,13 +199,24 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
   })
   const hasIssue = (c: PlanCheck) => !!c.levels || c.unmatched.length > 0 || c.crowded.length > 0 || c.noLayout.length > 0
 
-  /** 套用模块：按文案结构逐项取模块；照片先按用户的指定放，其余由 AI（按照片描述）或规则安排 */
-  const fillKit = async (copy: Copy) => {
+  /** 用上一次的照片位置和给定的模块生成结果 */
+  const showKit = (k: Kit, r0: KitRun) => {
+    const r = assemble(r0.copy, k, images.map(assetRef), r0.placements, { ratios: r0.ratios, captions: r0.captions, theme: r0.theme })
+    const sources = [...new Set(Object.values(k).map((e) => e!.from))].map((n) => `「${n}」`).join('')
+    setTplDocs([{ key: `kit-${Date.now()}`, name: '套用模板', description: `按文案的标题级别和段落顺序，使用${sources}里选定的模块；${r0.usedAi ? 'AI 按照片描述安排了照片位置' : '照片按指定位置和章节顺序排列'}`, doc: r.doc, ai: r0.usedAi, warnings: r.warnings, trace: r.trace }])
+  }
+
+  /** 套用模块：按文案结构逐项取模块；照片先按用户的指定放，其余由 AI（按照片描述）或规则安排。keep 是锁定的照片组，原样保留 */
+  const fillKit = async (copy: Copy, keep: Placement[] = []) => {
     setBusy('分析模块…')
     const ratios = await measureRatios(Object.values(kit).map((e) => e!.block))
     const opts = { ratios }
-    const input = { copy, kit, units, crowd, singlesFor, opts }
-    const { fixed, free, askAi } = fixedPlacements(input)
+    const kept = new Set(keep.flatMap((p) => p.photos))
+    const rest = units.map((u) => ({ ...u, photos: u.photos.filter((i) => !kept.has(i)) })).filter((u) => u.photos.length)
+    const input = { copy, kit, units: rest, crowd, singlesFor, opts }
+    const first = fixedPlacements(input)
+    const { free, askAi } = first
+    const fixed = [...keep, ...first.fixed]
     const captions = images.map(noteOf)
     let placements: Placement[] = []
     let usedAi = false
@@ -196,9 +234,72 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
     }
     if (!usedAi) placements = [...fixed, ...askAi.map((a) => ({ after: a.after, photos: a.photos, layout: 'singles' as const })), ...rulePlacements(copy, free, fixed)]
     const chosen = templates.filter((t) => picked.includes(t.id)).map((t) => ({ ...t, blocks: normalizeBlocks(t.blocks) }))
-    const r = assemble(copy, kit, images.map(assetRef), placements, { ...opts, captions, theme: chosen.length ? templateTheme(chosen) : undefined })
-    const sources = [...new Set(Object.values(kit).map((e) => e!.from))].map((n) => `「${n}」`).join('')
-    setTplDocs([{ key: `kit-${Date.now()}`, name: '套用模板', description: `按文案的标题级别和段落顺序，使用${sources}里选定的模块；${usedAi ? 'AI 按照片描述安排了照片位置' : '照片按指定位置和章节顺序排列'}`, doc: r.doc, ai: usedAi, warnings: r.warnings }])
+    kitRun.current = { copy, placements, captions, theme: chosen.length ? templateTheme(chosen) : undefined, ratios, usedAi }
+    showKit(kit, kitRun.current)
+  }
+
+  // ---------- 生成后逐块调整 ----------
+  const retune = (nextCands: Candidate[], nextChoice: KitChoice, placements?: Placement[]) =>
+    run(async () => {
+      const r0 = kitRun.current
+      if (!r0) return
+      const k = resolveKit(nextCands, nextChoice)
+      const ratios = { ...r0.ratios, ...(await measureRatios(Object.values(k).map((e) => e!.block), r0.ratios)) }
+      kitRun.current = { ...r0, ratios, placements: placements ?? r0.placements }
+      showKit(k, kitRun.current)
+    }, '调整中…')
+  /** 换某个标准名称的模块（全篇同名一起换）；'builtin' 表示改用内置样式 */
+  const tuneRole = (role: RoleId, key: string) => {
+    let nextCands = cands
+    if (key === 'builtin') {
+      const c = builtinCandidate(role)
+      if (!c) return
+      if (!cands.some((x) => x.key === c.key)) {
+        setExtra((x) => [...x, c])
+        nextCands = [...cands, c]
+      }
+      key = c.key
+    }
+    const next = { ...choice, [role]: key }
+    setChoice(next)
+    retune(nextCands, next)
+  }
+  const tuneLayout = (at: number, layout: RoleId | 'singles') => {
+    const r0 = kitRun.current
+    if (!r0) return
+    retune(cands, choice, r0.placements.map((p, i) => (i === at ? { ...p, layout } : p)))
+  }
+  /** 换一套：用到的每个名称（没锁定的）换成下一个候选 */
+  const shuffle = () => {
+    const used = new Set((tplDocs[0]?.trace ?? []).map((t) => t.role).filter((r): r is RoleId => !!r))
+    const next = { ...choice }
+    let changed = 0
+    for (const role of used) {
+      if (locks.has(`role:${role}`)) continue
+      const key = nextKey(cands.filter((c) => c.role === role).map((c) => c.key), chosenOf(cands, choice, role)?.key)
+      if (key) {
+        next[role] = key
+        changed++
+      }
+    }
+    if (!changed) return notify('没有可换的模块：用到的名称都只有一个模块，或者已经锁定')
+    setChoice(next)
+    retune(cands, next)
+  }
+  const toggleLock = (keys: string[], lock: boolean) =>
+    setLocks((s) => {
+      const n = new Set(s)
+      for (const k of keys) {
+        if (lock) n.add(k)
+        else n.delete(k)
+      }
+      return n
+    })
+  const lockedPlacements = () => (kitRun.current?.placements ?? []).filter((p) => locks.has(`place:${placementKey(p)}`))
+  /** 匹配预览里补上一个模块 */
+  const addCandidate = (c: Candidate) => {
+    setExtra((x) => [...x.filter((y) => y.key !== c.key), c])
+    setChoice((ch) => ({ ...ch, [c.role]: c.key }))
   }
 
   const enrichList = useMemo(() => enrichPhotos({ images, notes, groups, anchors }), [images, notes, groups, anchors])
@@ -229,12 +330,14 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
       if (kitMode) {
         const copy = parseCopy(text)
         const check = pendingOf(checkPlan(copy, kit, units))
-        if (hasIssue(check)) {
+        if (hasIssue(check) || unresolved.length) {
           setReviewing(true)
           return
         }
         setReviewing(false)
         setAiDocs([])
+        // 重新生成时照片位置会重排，之前锁定的照片组作废；锁定的模块保留
+        setLocks((s) => new Set([...s].filter((k) => !k.startsWith('place:'))))
         await fillKit(copy)
         setOutline(parseArticle(text))
         return // 套用模板时不自动生成 AI 设计方案，需要时可在结果页再生成
@@ -318,6 +421,11 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
         {v.ai && <span className="ai-tag">AI</span>} {String.fromCharCode(65 + i)} · {v.name}
       </h4>
       <p className="hint concept">{v.description}</p>
+      {v.trace && (
+        <button className={tuning ? 'on' : ''} aria-expanded={tuning} onClick={() => setTuning((t) => !t)} data-testid="tune-open">
+          {tuning ? '收起逐块调整' : '逐块调整：换模块、换版式、锁定'}
+        </button>
+      )}
       {v.recipe !== undefined && (
         <select value={themeFor[v.recipe]} onChange={(e) => setThemeFor((t) => t.map((x, j) => (j === v.recipe ? e.target.value : x)))}>
           {themes.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -330,8 +438,12 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
     </div>
   )
 
-  const counts = useMemo(() => levelCounts(parseCopy(text)), [text])
-  const live = useMemo(() => (reviewing && kitMode ? checkPlan(parseCopy(text), kit, units) : null), [reviewing, kitMode, text, kit, units])
+  const copyNow = useMemo(() => parseCopy(text), [text])
+  const counts = useMemo(() => levelCounts(copyNow), [copyNow])
+  const live = useMemo(() => (reviewing && kitMode ? checkPlan(copyNow, kit, units) : null), [reviewing, kitMode, copyNow, kit, units])
+  const needs = useMemo(() => (kitMode ? kitNeeds(copyNow, units) : []), [kitMode, copyNow, units])
+  const unresolved = useMemo(() => unresolvedNeeds(needs, kit, choice), [needs, kit, choice])
+  const pickedTemplates = useMemo(() => templates.filter((t) => picked.includes(t.id)), [templates, picked])
 
   return (
     <Modal title="AI 一键排版" onClose={onClose} width={outline ? 1180 : 1120}>
@@ -410,7 +522,10 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
                 </span>
                 {images.length > 0 && <button className="link" onClick={() => { setImages([]); setGroups([]); setAnchors({}) }}>清空图片</button>}
               </div>
-              <KitPicker templates={templates} picked={picked} setPicked={setPicked} pickedComps={pickedComps} setPickedComps={setPickedComps} choice={choice} setChoice={setChoice} comps={comps} />
+              <KitPicker templates={templates} picked={picked} setPicked={setPicked} pickedComps={pickedComps} setPickedComps={setPickedComps} choice={choice} setChoice={setChoice} comps={comps} extra={liveExtra} />
+              {kitMode && needs.length > 0 && (
+                <KitMatch needs={needs} kit={kit} cands={cands} choice={choice} templates={pickedTemplates} comps={comps} alert={reviewing} onUse={addCandidate} onFlatten={flatten} />
+              )}
               <div className="ai-box">
                 <label className="check">
                   <input type="checkbox" checked={aiOn} disabled={!ai?.enabled} onChange={(e) => setUseAi(e.target.checked)} data-testid="use-ai" />
@@ -433,6 +548,7 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
               {live && (
                 <PlanIssues
                   check={live}
+                  missing={unresolved.filter((n) => !(live.levels && HEADING_ROLES.includes(n.role))).map((n) => roleDef(n.role).name)}
                   aiOn={aiOn}
                   busy={busy}
                   crowd={crowd}
@@ -500,9 +616,26 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
             <>
               <h4 className="variants-title">
                 模板套用
-                <button disabled={!!busy} onClick={() => run(() => fillKit(parseCopy(text)), '套用中…')} data-testid="refill">{busy || (aiOn ? '重新安排照片' : '重新套用')}</button>
+                <button disabled={!!busy} onClick={() => run(() => fillKit(parseCopy(text), lockedPlacements()), '套用中…')} data-testid="refill">{busy || (aiOn ? '重新安排照片' : '重新套用')}{lockedPlacements().length > 0 && '（保留锁定的照片组）'}</button>
               </h4>
               {tplDocs.length > 0 ? <div className="variant-grid">{tplDocs.map(card)}</div> : <p className="empty">{busy || '没有生成结果'}</p>}
+              {tuning && tplDocs[0]?.trace && kitRun.current && (
+                <BlockTuner
+                  doc={tplDocs[0].doc}
+                  trace={tplDocs[0].trace}
+                  placements={kitRun.current.placements}
+                  cands={cands}
+                  choice={choice}
+                  kit={kit}
+                  ratios={kitRun.current.ratios}
+                  locks={locks}
+                  busy={busy}
+                  onRole={tuneRole}
+                  onLayout={tuneLayout}
+                  onLock={toggleLock}
+                  onShuffle={shuffle}
+                />
+              )}
             </>
           )}
           {aiOn && (

@@ -593,3 +593,28 @@ textarea.code { font-family: Consolas, 'Courier New', monospace; font-size: 12px
 .accent-swatch.selected::after { content: "\2713"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 14px; line-height: 1; }
 .accent-swatch:focus-visible { outline: 2px solid var(--swatch); outline-offset: 3px; }
 .ui-font-sample { font-size: 14px; }
+
+/* 匹配预览：生成前列出每个标准名称用了哪个模块，缺的标出来 */
+.kit-match { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin-top: 10px; }
+.kit-match.alert { border-color: #f0c27a; background: #fffaf0; }
+.kit-match h5 { margin: 0 0 6px; font-size: 13px; display: flex; gap: 8px; align-items: baseline; }
+.kit-match h5 small { font-weight: normal; color: var(--faint); }
+.kit-match.alert h5 small { color: #b25b00; }
+.kit-match .kit-table th { width: auto; white-space: normal; min-width: 150px; }
+.kit-match .kit-table th small { color: var(--faint); }
+.kit-match .ok { color: var(--text); }
+.kit-match tr.missing td { color: #b25b00; }
+.kit-match .need-fix { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.kit-match .need-fix .link { padding: 0; }
+
+/* 生成后逐块调整 */
+.block-tuner { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin-top: 12px; }
+.block-tuner .tuner-head { justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.block-tuner .tuner-head .hint { flex: 1 1 360px; }
+.tuner-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 70vh; overflow: auto; }
+.tuner-row { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.tuner-row.locked { border-color: var(--brand); box-shadow: inset 3px 0 var(--brand); }
+.tuner-preview .comp-preview { max-height: 220px; overflow: hidden auto; }
+.tuner-ctrl { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 13px; }
+.tuner-ctrl select { max-width: 100%; }
+@media (max-width: 720px) { .tuner-row { grid-template-columns: minmax(0, 1fr); } }

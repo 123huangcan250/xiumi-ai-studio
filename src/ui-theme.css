@@ -123,10 +123,14 @@
   color: inherit;
 }
 
-:root[data-ui-theme='mono-dark'] .modal-mask > .modal .plan-issues:not(:where(.block-html *, .html-editor *, .mini-preview *, .comp-preview *, .paste-box *, .review-suggestion *)) {
+:root[data-ui-theme='mono-dark'] .modal-mask > .modal :is(.plan-issues, .kit-match.alert):not(:where(.block-html *, .html-editor *, .mini-preview *, .comp-preview *, .paste-box *, .review-suggestion *)) {
   background-color: #302a20;
   border-color: #ac8e58;
   color: var(--ui-text);
+}
+
+:root[data-ui-theme='mono-dark'] .modal-mask > .modal .kit-match :is(tr.missing td, h5 small):not(:where(.block-html *, .html-editor *, .mini-preview *, .comp-preview *, .paste-box *, .review-suggestion *)) {
+  color: #e0b46a;
 }
 
 /* Readable HTML source controls in dark mode, outside authored content. */
