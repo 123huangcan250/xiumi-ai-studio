@@ -123,8 +123,22 @@
   color: inherit;
 }
 
-:root[data-ui-theme='mono-dark'] .modal-mask > .modal .plan-issues:not(:where(.block-html *, .html-editor *, .mini-preview *, .comp-preview *, .paste-box *, .review-suggestion *)) {
+:root[data-ui-theme='mono-dark'] .modal-mask > .modal :is(.plan-issues, .kit-match.alert):not(:where(.block-html *, .html-editor *, .mini-preview *, .comp-preview *, .paste-box *, .review-suggestion *)) {
   background-color: #302a20;
   border-color: #ac8e58;
   color: var(--ui-text);
+}
+
+:root[data-ui-theme='mono-dark'] .modal-mask > .modal .kit-match :is(tr.missing td, h5 small):not(:where(.block-html *, .html-editor *, .mini-preview *, .comp-preview *, .paste-box *, .review-suggestion *)) {
+  color: #e0b46a;
+}
+
+:root[data-ui-theme='mono-dark'] .modal-mask > .modal :is(.fit-ok, .tpl-chip .fit.fit-ok, .template-check tr.missing td):not(:where(.block-html *, .html-editor *, .mini-preview *, .comp-preview *, .paste-box *, .review-suggestion *)) {
+  color: #e0b46a;
+}
+
+/* Readable HTML source controls in dark mode, outside authored content. */
+:root[data-ui-theme='mono-dark'] .workspace > .panel.right textarea.code:not(:where(.article *, .block-html *, .html-editor *, .rich-content *, .mini-preview *, .comp-preview *, .paste-box *, .review-suggestion *)) {
+  font-size: 14px;
+  line-height: 22px;
 }

@@ -5,6 +5,8 @@ import { roleDef, type RoleId } from '../core/roles'
 
 export function PlanIssues(props: {
   check: PlanCheck
+  /** 匹配预览里还没决定怎么补的标准名称 */
+  missing?: string[]
   aiOn: boolean
   /** 进行中的操作说明，空串表示空闲 */
   busy: string
@@ -24,12 +26,20 @@ export function PlanIssues(props: {
     const d = crowd[after]
     return !!d && (d.mode === 'singles' || (d.mode === 'group' && layouts.includes(d.layout)) || (d.mode === 'ai' && !!d.request.trim()))
   }
-  const ready = !check.levels && !check.unmatched.length && check.crowded.every((c) => crowdOk(c.after, c.layouts)) && check.noLayout.every((u) => singlesFor.has(u.key))
+  const missing = props.missing ?? []
+  const ready = !missing.length && !check.levels && !check.unmatched.length && check.crowded.every((c) => crowdOk(c.after, c.layouts)) && check.noLayout.every((u) => singlesFor.has(u.key))
 
   return (
     <div className="plan-issues" data-testid="plan-issues">
       <h5>排版前需要确认</h5>
-      {!check.levels && !check.unmatched.length && !check.crowded.length && !check.noLayout.length && <p className="hint">问题都已处理，可以继续排版。</p>}
+      {!missing.length && !check.levels && !check.unmatched.length && !check.crowded.length && !check.noLayout.length && <p className="hint">问题都已处理，可以继续排版。</p>}
+      {missing.length > 0 && (
+        <div className="issue" data-testid="issue-missing">
+          <p>
+            所选模板里没有 {missing.map((m) => `「${m}」`).join('')}。请在上方「匹配预览」里逐项选择：从模板里提取、选收藏组件，或用内置样式。
+          </p>
+        </div>
+      )}
       {check.levels && (
         <div className="issue" data-testid="issue-levels">
           <p>

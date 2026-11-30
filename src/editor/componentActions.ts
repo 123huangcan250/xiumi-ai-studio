@@ -4,13 +4,14 @@ import { componentBlock, type ComponentOrigin, type LibraryComponent } from '../
 import { collectColors, docMainColors, harmonize, recolorHtml } from '../core/recolor'
 import { guessRole, type RoleId } from '../core/roles'
 import { resolveTheme } from '../core/themes'
+import { recalledRole } from './roleMemory'
 import type { Block, ContentSource } from '../core/types'
 import { useStore } from './store'
 
 export const parseDoc = (s: string) => new DOMParser().parseFromString(s, 'text/html')
 
-/** 组件的标准名称：旧组件没有分类时按内容自动识别 */
-export const componentRole = (c: Pick<LibraryComponent, 'role' | 'block' | 'name'>): RoleId => c.role || guessRole(c.block, { parse: parseDoc, label: c.name })
+/** 组件的标准名称：旧组件没有分类时，先用以前对同样结构的模块改过的名称，再按内容自动识别 */
+export const componentRole = (c: Pick<LibraryComponent, 'role' | 'block' | 'name'>): RoleId => c.role || recalledRole(c.block) || guessRole(c.block, { parse: parseDoc, label: c.name })
 
 /** 正在就地编辑的原文模块：点击插入组件时放到它的光标处，返回 false 表示没有可用的光标位置 */
 let inlineTarget: ((html: string) => boolean) | null = null

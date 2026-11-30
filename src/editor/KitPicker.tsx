@@ -6,13 +6,16 @@ import { searchComponents, type LibraryComponent } from '../core/components'
 import { kitLevels, type Kit } from '../core/assemble'
 import { roleDef, ROLES, type RoleGroup, type RoleId } from '../core/roles'
 import { extractSingleFrames, type Parse } from '../core/slots'
+import { FIT_TEXT } from '../core/templateCheck'
 import type { Block, Doc } from '../core/types'
 import { api, type Template } from './api'
 import { LazyPreview } from './ComponentLibrary'
 import { componentRole } from './componentActions'
 import { Modal } from './Modal'
 import { templateRoles, TemplateModules, themeOf } from './TemplateModules'
+import { useRoleMemory } from './roleMemory'
 import { useStore } from './store'
+import type { Fit } from './TemplateCheck'
 
 export interface Candidate {
   key: string
@@ -25,7 +28,7 @@ export interface Candidate {
 /** 标准名称 → 选中的候选 key；'none' 表示这个名称不使用 */
 export type KitChoice = Partial<Record<RoleId, string>>
 
-const PLAIN_THEME = { themeId: 'minimal-magazine' }
+export const PLAIN_THEME = { themeId: 'minimal-magazine' }
 
 export function kitCandidates(templates: Template[], picked: string[], comps: LibraryComponent[], pickedComps: string[], parse?: Parse): Candidate[] {
   const out: Candidate[] = []
@@ -65,13 +68,18 @@ export function kitCandidates(templates: Template[], picked: string[], comps: Li
 /** 每个名称的默认选择：单独挑选的组件优先，其次是先选的模板里的第一个 */
 const defaultOf = (list: Candidate[]) => list.find((c) => c.key.startsWith('c:')) ?? list[0]
 
+/** 某个标准名称当前用的候选；没有或选了「不使用」时为 undefined */
+export function chosenOf(cands: Candidate[], choice: KitChoice, role: RoleId): Candidate | undefined {
+  if (choice[role] === 'none') return undefined
+  const list = cands.filter((c) => c.role === role)
+  return list.find((x) => x.key === choice[role]) ?? defaultOf(list)
+}
+
 export function resolveKit(cands: Candidate[], choice: KitChoice): Kit {
   const kit: Kit = {}
   for (const r of ROLES) {
-    const list = cands.filter((c) => c.role === r.id)
-    if (!list.length || choice[r.id] === 'none') continue
-    const c = list.find((x) => x.key === choice[r.id]) ?? defaultOf(list)
-    kit[r.id] = { role: r.id, block: c.block, from: c.from }
+    const c = chosenOf(cands, choice, r.id)
+    if (c) kit[r.id] = { role: r.id, block: c.block, from: c.from }
   }
   return kit
 }
@@ -131,12 +139,20 @@ export function KitPicker(props: {
   choice: KitChoice
   setChoice: (c: KitChoice) => void
   comps: LibraryComponent[]
+  /** 匹配预览里补上的模块（从模板提取、收藏组件、内置样式） */
+  extra?: Candidate[]
+  /** 每个模板对这篇文案的适合度（模板 id →） */
+  fits?: Record<string, Fit | null>
+  /** 打开模板体检 */
+  onCheck?: (t: Template) => void
 }) {
-  const { templates, picked, setPicked, pickedComps, setPickedComps, choice, setChoice, comps } = props
+  const { templates, picked, setPicked, pickedComps, setPickedComps, choice, setChoice, comps, extra, fits, onCheck } = props
+  const memV = useRoleMemory()
   const [viewing, setViewing] = useState<Template | null>(null)
   const [choosing, setChoosing] = useState(false)
   const [open, setOpen] = useState<RoleId | ''>('')
-  const cands = useMemo(() => kitCandidates(templates, picked, comps, pickedComps), [templates, picked, comps, pickedComps])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 名称记忆载入后重新识别
+  const cands = useMemo(() => [...kitCandidates(templates, picked, comps, pickedComps), ...(extra ?? [])], [templates, picked, comps, pickedComps, extra, memV])
   const kit = useMemo(() => resolveKit(cands, choice), [cands, choice])
   const roles = ROLES.filter((r) => cands.some((c) => c.role === r.id))
   const levels = kitLevels(kit)
@@ -146,15 +162,20 @@ export function KitPicker(props: {
       <h5>套用模板与组件</h5>
       {templates.length ? (
         <div className="row gap wrap">
-          {templates.map((t) => (
-            <span key={t.id} className={`chip tpl-chip ${picked.includes(t.id) ? 'on' : ''}`}>
-              <button className="link" onClick={() => setPicked(picked.includes(t.id) ? picked.filter((x) => x !== t.id) : [...picked, t.id])} data-testid="pick-template">
-                {t.name}
-                <small>{t.blocks.length} 个模块</small>
-              </button>
-              <button className="link" title="查看模板里的模块和标准名称" onClick={() => setViewing(t)} data-testid="view-modules">模块</button>
-            </span>
-          ))}
+          {templates.map((t) => {
+            const fit = fits?.[t.id]
+            return (
+              <span key={t.id} className={`chip tpl-chip ${picked.includes(t.id) ? 'on' : ''}`} data-testid="template-chip">
+                <button className="link" onClick={() => setPicked(picked.includes(t.id) ? picked.filter((x) => x !== t.id) : [...picked, t.id])} data-testid="pick-template">
+                  {t.name}
+                  <small>{t.blocks.length} 个模块</small>
+                </button>
+                {fit && <small className={`fit fit-${fit.level}`} title={FIT_TEXT[fit.level]} data-testid="fit-badge">满足 {fit.met}/{fit.total}</small>}
+                {onCheck && <button className="link" title="看这套模板缺哪些模块、会不会留下原推文的文字" onClick={() => onCheck(t)} data-testid="check-template">体检</button>}
+                <button className="link" title="查看模板里的模块和标准名称" onClick={() => setViewing(t)} data-testid="view-modules">模块</button>
+              </span>
+            )
+          })}
         </div>
       ) : (
         <p className="tpl-note">还没有模板。导入公众号推文时勾选「保存为模板」，或在「模板」里收藏当前整篇，就能在这里套用。</p>

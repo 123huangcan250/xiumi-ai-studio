@@ -2,6 +2,7 @@
 // 每个标准名称只用一个模块（由用户在模板和收藏组件中选定），只替换文字和照片，不临时生成新版块。
 import { cloneBlock, coerceProps, createBlock, newId } from './blocks'
 import type { Copy, CopyItem } from './copy'
+import type { BlockTrace } from './kitMatch'
 import { roleDef, rolesForPhotos, type RoleId } from './roles'
 import { compileBlock } from './compiler'
 import { extractSlots, fillSlots, isPhotoSlot, nestInto, removeBackgroundPhotos, type ImageSlot, type Parse, type SlotValues, type TextSlot } from './slots'
@@ -102,6 +103,7 @@ function slotValues(block: Block<'html'>, f: Fill, opts: AssembleOptions): { val
   const titles = [...(f.titles ?? [])]
   const notes = [...(f.notes ?? [])]
   let bodyDone = false
+  let bodySlot: string | undefined
   /** 表格式署名（“摄影”一格、名字另一格）：下一格写名字 */
   let creditValue: string | undefined
   for (const s of slots) {
@@ -141,6 +143,7 @@ function slotValues(block: Block<'html'>, f: Fill, opts: AssembleOptions): { val
       continue
     }
     if (t.role === 'body') {
+      if (!bodyDone && f.body?.length) bodySlot = t.id
       values[t.id] = !bodyDone && f.body?.length ? f.body.join('\n') : ''
       bodyDone = true
       continue
@@ -157,6 +160,8 @@ function slotValues(block: Block<'html'>, f: Fill, opts: AssembleOptions): { val
     if (next === undefined && !bodyDone && t.role === 'title' && DECOR_LABEL.test(t.text) && (t.text.match(/[一-鿿]/g)?.length ?? 0) <= 6) continue
     values[t.id] = next ?? ''
   }
+  // 模块里没有放出处的小字位（例如拿正文段落当引言）：出处接在正文后面，不丢内容
+  if (notes.length && bodySlot) values[bodySlot] = [values[bodySlot], ...notes].join('\n')
   return { values, placed: Math.min(n, f.photos?.length ?? 0) }
 }
 
@@ -288,18 +293,21 @@ export function autoPlace(copy: Copy, units: number[][], taken: Placement[] = []
 }
 
 
-type Piece = { lines: string[] } | { block: Block }
+type Piece = { lines: string[] } | { block: Block; trace: BlockTrace }
+type Traced = { blocks: Block[]; traces: BlockTrace[] }
 
 /** 把一组内容装进大型容器；容器装不下时（没有正文位）返回逐项排列的模块 */
-function wrapContainer(entry: KitEntry, pieces: Piece[], opts: AssembleOptions): Block[] {
-  const flat = () => pieces.map((p) => ('lines' in p ? para(p.lines) : p.block))
+function wrapContainer(entry: KitEntry, pieces: Piece[], opts: AssembleOptions): Traced {
+  const flatBlocks = () => pieces.map((p) => ('lines' in p ? para(p.lines) : p.block))
+  const flat = (): Traced => ({ blocks: flatBlocks(), traces: pieces.map((p) => ('lines' in p ? {} : p.trace)) })
+  const one = (b: Block): Traced => ({ blocks: [b], traces: [{ role: 'container' }] })
   const c = entry.block
   if (c.type === 'box') {
     const b = cloneBlock(c)
     b.id = newId()
     b.props.title = ''
-    b.props.children = flat().filter((x) => x.type !== 'box')
-    return [b]
+    b.props.children = flatBlocks().filter((x) => x.type !== 'box')
+    return one(b)
   }
   if (c.type !== 'html') return flat()
   const theme = resolveTheme({ themeId: opts.theme?.themeId ?? 'minimal-magazine', themeOverrides: opts.theme?.themeOverrides })
@@ -309,7 +317,7 @@ function wrapContainer(entry: KitEntry, pieces: Piece[], opts: AssembleOptions):
     slotValues(c, {}, opts).values,
     { parse: opts.parse, ratios: opts.ratios },
   )
-  return html === null ? flat() : [htmlBlock(c, removeBackgroundPhotos(html, opts.parse).html)]
+  return html === null ? flat() : one(htmlBlock(c, removeBackgroundPhotos(html, opts.parse).html))
 }
 
 /**
@@ -317,29 +325,39 @@ function wrapContainer(entry: KitEntry, pieces: Piece[], opts: AssembleOptions):
  * 顺序：顶部装饰 → 封面标题 → 文案各项（标题、正文、引言，指定位置后插入照片）→ 结尾署名。
  * 正文：有「正文段落」时逐段使用，导语放进「大型容器」；只有「大型容器」时，导语和每个一级章节的内容各装进一个容器。
  */
-export function assemble(copy: Copy, kit: Kit, photos: ImageRef[], placements: Placement[], opts: AssembleOptions = {}): { doc: Doc; warnings: string[] } {
+export function assemble(copy: Copy, kit: Kit, photos: ImageRef[], placements: Placement[], opts: AssembleOptions = {}): { doc: Doc; warnings: string[]; trace: BlockTrace[] } {
   const blocks: Block[] = []
+  /** 与 blocks 一一对应：每个模块用的是哪个标准名称、哪一组照片 */
+  const trace: BlockTrace[] = []
+  const push = (b: Block, t: BlockTrace = {}) => {
+    blocks.push(b)
+    trace.push(t)
+  }
   const warnings = new Set<string>()
   const captions = opts.captions ?? []
   const nestMode = !kit.body && !!kit.container
   let nest: Piece[] | null = nestMode ? [] : null
-  const emit = (b: Block) => (nest ? nest.push({ block: b }) : blocks.push(b))
+  const emit = (b: Block, t: BlockTrace = {}) => (nest ? nest.push({ block: b, trace: t }) : push(b, t))
   const closeNest = () => {
     if (!nest) return
     const inner = nest
     nest = null
-    if (inner.length) blocks.push(...wrapContainer(kit.container!, inner, opts))
+    if (inner.length) {
+      const r = wrapContainer(kit.container!, inner, opts)
+      r.blocks.forEach((b, i) => push(b, r.traces[i]))
+    }
   }
-  const put = (role: RoleId, f: Fill, direct = false) => {
+  const put = (role: RoleId, f: Fill, direct = false, placement?: number) => {
     const e = kit[role]
     if (!e) return 0
     const r = fillModule(e.block, f, opts)
-    if (direct) blocks.push(r.block)
-    else emit(r.block)
+    const t: BlockTrace = { role, ...(placement !== undefined && { placement }) }
+    if (direct) push(r.block, t)
+    else emit(r.block, t)
     return r.placed
   }
 
-  if (kit.topDecor) blocks.push({ ...cloneBlock(kit.topDecor.block), id: newId() })
+  if (kit.topDecor) push({ ...cloneBlock(kit.topDecor.block), id: newId() }, { role: 'topDecor' })
   if (kit.cover) put('cover', { titles: [copy.title, copy.subtitle].filter(Boolean), photos: placements.filter((p) => p.after === 'cover').flatMap((p) => p.photos).map((i) => photos[i]) }, true)
   else warnings.add('所选模块里没有「封面标题」，推文开头不放大标题')
 
@@ -351,20 +369,20 @@ export function assemble(copy: Copy, kit: Kit, photos: ImageRef[], placements: P
     else if (kit.body && kit.container && intro) put('container', { body: run })
     else if (kit.body) put('body', { body: run })
     else {
-      blocks.push(para(run))
+      push(para(run))
       warnings.add('所选模块里没有「正文段落」或「大型容器」，正文使用普通段落')
     }
     run = []
   }
 
-  const placePhotos = (p: Placement) => {
+  const placePhotos = (p: Placement, at: number) => {
     const ids = p.photos.filter((i) => photos[i])
     if (!ids.length) return
     const singles = () => {
       for (const i of ids) {
-        if (kit.img1) put('img1', { photos: [photos[i]], captions: [captions[i] ?? ''] })
+        if (kit.img1) put('img1', { photos: [photos[i]], captions: [captions[i] ?? ''] }, false, at)
         else {
-          emit(createBlock('image', { image: photos[i], caption: captions[i] ?? '', variant: 'full' }))
+          emit(createBlock('image', { image: photos[i], caption: captions[i] ?? '', variant: 'full' }), { placement: at })
           warnings.add('所选模块里没有「单图」，单张照片使用普通图片')
         }
       }
@@ -376,15 +394,17 @@ export function assemble(copy: Copy, kit: Kit, photos: ImageRef[], placements: P
       return singles()
     }
     const use = ids.slice(0, photoCapacity(kit[layout]!.block, opts))
-    const placed = put(layout, { photos: use.map((i) => photos[i]), captions: use.map((i) => captions[i] ?? '') })
+    const placed = put(layout, { photos: use.map((i) => photos[i]), captions: use.map((i) => captions[i] ?? '') }, false, at)
     const rest = ids.slice(placed)
     if (rest.length) {
       warnings.add(`有 ${rest.length} 张照片超出「${roleDef(layout).name}」的照片位，已接在后面逐张排列`)
-      placePhotos({ after: p.after, photos: rest, layout: 'singles' })
+      placePhotos({ after: p.after, photos: rest, layout: 'singles' }, at)
     }
   }
-  const after = new Map<string, Placement[]>()
-  for (const p of placements) if (p.after !== 'cover') after.set(p.after, [...(after.get(p.after) ?? []), p])
+  const after = new Map<string, [Placement, number][]>()
+  placements.forEach((p, i) => {
+    if (p.after !== 'cover') after.set(p.after, [...(after.get(p.after) ?? []), [p, i]])
+  })
   const counters = [0, 0, 0]
   const chapters = copy.items.filter((i) => i.kind === 'heading' && i.level === 1).length
   let sections = 0
@@ -399,7 +419,7 @@ export function assemble(copy: Copy, kit: Kit, photos: ImageRef[], placements: P
       if (lv === 1) {
         intro = false
         closeNest()
-        if (sections++ > 0 && kit.divider) blocks.push({ ...cloneBlock(kit.divider.block), id: newId() })
+        if (sections++ > 0 && kit.divider) push({ ...cloneBlock(kit.divider.block), id: newId() }, { role: 'divider' })
       }
       if (kit[role]) put(role, { titles: [it.text], number: counters[lv - 1], ...(lv === 1 && { total: chapters }) }, lv === 1)
       else {
@@ -416,18 +436,18 @@ export function assemble(copy: Copy, kit: Kit, photos: ImageRef[], placements: P
     const here = after.get(it.id)
     if (here) {
       flush()
-      here.forEach(placePhotos)
+      here.forEach(([p, i]) => placePhotos(p, i))
       after.delete(it.id)
     }
   }
   flush()
   // 位置没找到的照片放在结尾前
-  for (const list of after.values()) list.forEach(placePhotos)
+  for (const list of after.values()) list.forEach(([p, i]) => placePhotos(p, i))
   closeNest()
 
   if (kit.ending) put('ending', { credits: copy.credits }, true)
   else if (copy.credits.length) {
-    blocks.push(para(copy.credits))
+    push(para(copy.credits))
     warnings.add('所选模块里没有「结尾署名」，署名使用普通段落')
   }
 
@@ -448,5 +468,6 @@ export function assemble(copy: Copy, kit: Kit, photos: ImageRef[], placements: P
       updatedAt: now,
     },
     warnings: [...warnings, ...(photos.length > used.size ? [`有 ${photos.length - used.size} 张照片没有安排位置`] : [])],
+    trace,
   }
 }
