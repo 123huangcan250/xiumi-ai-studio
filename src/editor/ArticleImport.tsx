@@ -9,6 +9,7 @@ import { displayHtml, rehostUrls, rewriteImages } from '../core/images'
 import { analyzeStyle, themeFromReport } from '../core/styleExtract'
 import { registerTheme } from '../core/themes'
 import type { Block, Doc, SourceKind } from '../core/types'
+import { classifyPaste } from '../core/intake'
 import { articleToHtmlBlocks, articleToMarkdown, cardContent, extractArticle, type ImportedArticle } from '../core/wxImport'
 import { api, assetRef, type Asset } from './api'
 import { fluidizeArticle } from './fluidize'
@@ -18,16 +19,28 @@ import { saveBeforeLeave, saveNow, useStore } from './store'
 
 const parse = (html: string) => new DOMParser().parseFromString(html, 'text/html')
 
-export function ArticleImportModal({ onClose }: { onClose: () => void }) {
+export function ArticleImportModal({ onClose, initialUrl, initialHtml, initialMode, onRelayout, onImported }: {
+  onClose: () => void
+  /** 从「AI 一键排版」粘贴进来的链接或富文本：打开时直接抓取 / 识别 */
+  initialUrl?: string
+  initialHtml?: string
+  initialMode?: 'keep' | 'relayout'
+  /** 重新排版时把提取的内容交回调用方（已在 AI 一键排版里），不再另开一个 */
+  onRelayout?: (r: { text: string; images: Asset[] }) => void
+  /** 保留原样式导入完成后（新项目已打开） */
+  onImported?: () => void
+}) {
   const active = useRef(true)
   const importing = useRef(false)
   useEffect(() => { active.current = true; return () => { active.current = false } }, [])
   const { notify, refreshThemes } = useStore.getState()
-  const [tab, setTab] = useState<'url' | 'paste'>('url')
-  const [url, setUrl] = useState('')
+  const [tab, setTab] = useState<'url' | 'paste'>(initialHtml ? 'paste' : 'url')
+  const [url, setUrl] = useState(initialUrl ?? '')
   const [article, setArticle] = useState<ImportedArticle | null>(null)
   const [title, setTitle] = useState('')
-  const [mode, setMode] = useState<'keep' | 'relayout'>('keep')
+  const [mode, setMode] = useState<'keep' | 'relayout'>(initialMode ?? 'keep')
+  /** 粘贴的是纯文字：建议改用 AI 一键排版 */
+  const [plain, setPlain] = useState('')
   const [authorized, setAuthorized] = useState(false)
   const [asTemplate, setAsTemplate] = useState(true)
   const [templateName, setTemplateName] = useState('')
@@ -64,20 +77,17 @@ export function ArticleImportModal({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const fetchUrl = () =>
+  const fetchUrl = (target = url) =>
     run(async () => {
-      const { html } = await api.fetchArticle(url.trim())
+      const { html } = await api.fetchArticle(target.trim())
       const doc = parse(html)
       if (!doc.querySelector('#js_content') && /环境异常|请在微信客户端打开|verify/i.test(html)) {
         throw new Error('公众号返回了验证页面，无法直接抓取。请在浏览器打开文章，全选复制正文后用「粘贴富文本」导入。')
       }
-      accept(extractArticle(doc, url.trim()))
+      accept(extractArticle(doc, target.trim()))
     }, '抓取中…')
 
-  const onPaste = (e: React.ClipboardEvent) => {
-    const html = e.clipboardData.getData('text/html')
-    if (!html) return // 纯文本交给默认行为
-    e.preventDefault()
+  const acceptHtml = (html: string) => {
     try {
       const a = extractArticle(parse(html))
       // 复制出来的尺寸是来源页面宽度下的像素值，换回百分比才能适应画布和手机
@@ -87,6 +97,29 @@ export function ArticleImportModal({ onClose }: { onClose: () => void }) {
       notify(err.message, 'error')
     }
   }
+
+  const onPaste = (e: React.ClipboardEvent) => {
+    const html = e.clipboardData.getData('text/html')
+    const text = e.clipboardData.getData('text/plain')
+    const kind = classifyPaste(text, html)
+    e.preventDefault()
+    if (kind.kind === 'url') {
+      setTab('url')
+      setUrl(kind.url)
+      fetchUrl(kind.url)
+    } else if (html) acceptHtml(html)
+    else if (text.trim()) setPlain(text)
+  }
+
+  // 从「AI 一键排版」转过来：直接抓取或识别
+  const started = useRef(false)
+  useEffect(() => {
+    if (started.current) return
+    started.current = true
+    if (initialUrl) fetchUrl(initialUrl)
+    else if (initialHtml) acceptHtml(initialHtml)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开时执行一次
+  }, [])
 
   const doImport = () => {
     if (importing.current) return
@@ -111,7 +144,9 @@ export function ArticleImportModal({ onClose }: { onClose: () => void }) {
         const md = markdown.replace(/!\[\]\(([^)]+)\)/g, (m, u) => (map[u] ? `![](/media/${map[u].file})` : m))
         window.dispatchEvent(new Event('assets-changed'))
         if (!current()) return
-        setWizard({ text: md, images: images.map((u) => map[u]).filter(Boolean) })
+        const got = { text: md, images: images.map((u) => map[u]).filter(Boolean) }
+        if (onRelayout) onRelayout(got)
+        else setWizard(got)
         return
       }
       // 记录来源；秀米图床的图片外站显示不出来，先转存到素材库
@@ -179,11 +214,12 @@ export function ArticleImportModal({ onClose }: { onClose: () => void }) {
       if (!await saveNow()) return
       const parts = [`已导入 ${kept.length} 个原文片段`, asTemplate && '并保存为模板', asComponents && `新增 ${added} 个组件${repeated ? `（${repeated} 个结构重复未收录）` : ''}`, rehostFailed && `${rehostFailed} 张图片转存失败，请在右侧替换`]
       notify(parts.filter(Boolean).join('，'), rehostFailed ? 'error' : 'ok')
-      onClose()
+      ;(onImported ?? onClose)()
     }, '导入中…').finally(() => { importing.current = false })
   }
 
   if (wizard) return <ImportWizard onClose={onClose} initialText={wizard.text} initialImages={wizard.images} />
+  const hasStart = !!(initialUrl || initialHtml)
 
   return (
     <Modal title="导入公众号推文" onClose={onClose} width={article ? 980 : 640}>
@@ -196,7 +232,7 @@ export function ArticleImportModal({ onClose }: { onClose: () => void }) {
           {tab === 'url' ? (
             <div className="row gap">
               <input className="grow" value={url} placeholder="https://mp.weixin.qq.com/s/……" onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && url && fetchUrl()} aria-label="文章链接" data-testid="article-url" />
-              <button className="primary" disabled={!url.trim() || !!busy} onClick={fetchUrl}>{busy || '抓取'}</button>
+              <button className="primary" disabled={!url.trim() || !!busy} onClick={() => fetchUrl()}>{busy || '抓取'}</button>
             </div>
           ) : (
             <div
@@ -209,6 +245,17 @@ export function ArticleImportModal({ onClose }: { onClose: () => void }) {
               data-testid="article-paste"
             >
               在浏览器中打开文章，全选正文（Ctrl+A）并复制；或在秀米里点对勾后复制。然后点击这里按 Ctrl+V 粘贴。
+            </div>
+          )}
+          {hasStart && busy && <p className="hint">{busy}</p>}
+          {plain && (
+            <div className="intake-box" data-testid="article-plain">
+              <h5>粘贴的是纯文字</h5>
+              <p className="hint">这里导入的是排好版的推文。纯文字（文案、Word 里的文字）请用「AI 一键排版」：按标题和段落自动套用模板。</p>
+              <div className="row gap">
+                <button className="primary" onClick={() => setWizard({ text: plain, images: [] })} data-testid="article-plain-wizard">用这段文字 AI 一键排版</button>
+                <button onClick={() => setPlain('')}>取消</button>
+              </div>
             </div>
           )}
           <p className="hint">导入的内容仅供你本人编辑使用。请确保你对文章拥有使用权或已获授权；原文中的视频、音频、小程序卡片等组件无法导入，会以提示文字代替。</p>

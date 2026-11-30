@@ -640,3 +640,18 @@ textarea.code { font-family: Consolas, 'Courier New', monospace; font-size: 12px
 .samples-note { font-size: 12px; margin: 6px 0; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
 .samples-note .link { padding: 0; }
 .samples-note .sample-list { flex-basis: 100%; }
+/* 草稿箱长度：超出接口上限时的提示和办法 */
+.draft-length { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; margin: 8px 0; font-size: 12px; }
+.draft-length.over { border-color: #f0c27a; background: #fffaf0; }
+.draft-length p { margin: 2px 0; }
+.draft-length p small { color: var(--faint); margin-left: 4px; }
+.draft-length.over > p > b { color: #b25b00; }
+.draft-length .check { margin: 4px 0; }
+.length-fixes { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 3px; }
+.length-fixes .link { padding: 0 0 0 4px; }
+.length-fixes .heavy { margin-right: 8px; }
+/* 把文章交给我：粘贴链接或排好版的推文时的选择 */
+.intake-box { border: 1px solid var(--brand); background: var(--brand-soft); border-radius: var(--radius); padding: 8px 12px; margin: 8px 0; }
+.intake-box h5 { margin: 0 0 6px; font-size: 13px; }
+.intake-box .row { margin-top: 6px; }
+.import-text.dragging { outline: 2px dashed var(--brand); outline-offset: -4px; }
