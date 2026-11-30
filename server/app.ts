@@ -19,9 +19,10 @@ import { prepareEdit } from './aiEdit'
 import { suggestionPrompt, readSuggestion, SUGGESTION_SYSTEM } from './aiSuggestion'
 import { aiStatus, chatJson, discoverModels, testConnection, COPY_SYSTEM, DESIGN_SYSTEM, EDIT_SYSTEM, ENRICH_SYSTEM, OUTLINE_SYSTEM, PLACE_SYSTEM } from './ai'
 import { isRoleId } from '../src/core/roles'
+import { FINGERPRINT, sanitizeMemory, type TemplateMemory } from '../src/core/templateMemory'
 import { publicAiSettings, resolveDraftProfile, saveAiSettings } from './settings'
 import { importFile } from './importer'
-import { collection, DIRS, ROOT, safeId } from './store'
+import { collection, DIRS, mutateJson, readJson, ROOT, safeId } from './store'
 import { projectCollection } from './projectStore'
 import { addDraft, uploadContentImage, uploadCover, validateDraft, wechatStatus } from './wechat'
 
@@ -29,7 +30,7 @@ type Doc = { id: string; title: string; updatedAt: number; [k: string]: any }
 type Version = { id: string; projectId: string; label: string; createdAt: number; doc: Doc }
 
 const projects = projectCollection<Doc>(DIRS.projects)
-const templates = collection<{ id: string; name: string; blocks: unknown[]; themeId?: string; themeOverrides?: unknown; roles?: Record<string, string>; createdAt: number }>(DIRS.templates)
+const templates = collection<{ id: string; name: string; blocks: unknown[]; themeId?: string; themeOverrides?: unknown; roles?: Record<string, string>; memory?: TemplateMemory; createdAt: number }>(DIRS.templates)
 const themes = collection<{ id: string; name: string }>(DIRS.themes)
 const versionsOf = (pid: string) => collection<Version>(join(DIRS.versions, safeId(pid)))
 
@@ -303,8 +304,36 @@ app.put('/api/templates/:id', h(async (req, res) => {
     for (const [k, v] of Object.entries(req.body.roles)) if (ids.has(k) && isRoleId(v)) roles[k] = v
   }
   const next = { ...t, ...(typeof req.body?.name === 'string' && req.body.name.trim() && { name: req.body.name.trim().slice(0, 60) }), ...(req.body?.roles && { roles }) }
+  // 套用时做过的选择（用哪个模块、示例文字留不留），下次选这个模板时沿用；传 null 清空
+  if (req.body && 'memory' in req.body) {
+    const memory = sanitizeMemory(req.body.memory)
+    if (memory) next.memory = memory
+    else delete next.memory
+  }
   await templates.put(next)
   res.json(next)
+}))
+// ---------- 记住改过的标准名称：模块结构指纹 → 标准名称，其他模板和组件里同样的模块直接沿用 ----------
+const ROLE_MEMORY = join(DATA, 'role-memory.json')
+const MAX_ROLE_MEMORY = 2000
+type RoleMemory = Record<string, { role: string; at: number }>
+const roleMemoryOf = (m: unknown): Record<string, string> =>
+  m && typeof m === 'object' ? Object.fromEntries(Object.entries(m as RoleMemory).filter(([k, v]) => FINGERPRINT.test(k) && isRoleId(v?.role)).map(([k, v]) => [k, v.role])) : {}
+app.get('/api/role-memory', h(async (_req, res) => res.json(roleMemoryOf(await readJson<unknown>(ROLE_MEMORY, {})))))
+app.put('/api/role-memory', h(async (req, res) => {
+  const set = req.body?.set && typeof req.body.set === 'object' ? Object.entries(req.body.set as Record<string, unknown>) : []
+  const remove: unknown[] = Array.isArray(req.body?.remove) ? req.body.remove : []
+  let out: Record<string, string> = {}
+  await mutateJson<RoleMemory>(ROLE_MEMORY, {}, (m) => {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) throw Object.assign(new Error('名称记忆文件已损坏，请删除数据目录里的 role-memory.json 后重试'), { status: 500 })
+    const now = Date.now()
+    for (const [k, v] of set.slice(0, 500)) if (FINGERPRINT.test(k) && isRoleId(v)) m[k] = { role: v, at: now }
+    for (const k of remove.slice(0, 500)) if (typeof k === 'string' && FINGERPRINT.test(k)) delete m[k]
+    const keys = Object.keys(m)
+    if (keys.length > MAX_ROLE_MEMORY) for (const k of keys.sort((a, b) => (m[a]?.at ?? 0) - (m[b]?.at ?? 0)).slice(0, keys.length - MAX_ROLE_MEMORY)) delete m[k]
+    out = roleMemoryOf(m)
+  })
+  res.json(out)
 }))
 app.delete('/api/templates/:id', h(async (req, res) => {
   await templates.remove(String(req.params.id))

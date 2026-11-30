@@ -19,6 +19,32 @@ export function builtinCandidate(role: RoleId): Candidate | null {
   return block ? { key: `b:${role}`, role, block, from: '内置样式', label: roleDef(role).name, theme: PLAIN_THEME } : null
 }
 
+type Pickable = Candidate & { now: string }
+
+/** 把模板里的任意模块当作某个名称使用的候选；单图还包括模块里藏着的相框 */
+export function templateModuleCandidates(t: Template, role: RoleId): Pickable[] {
+  const out: Pickable[] = []
+  const blocks = normalizeBlocks(t.blocks)
+  const { roles } = templateRoles(t, blocks)
+  // 单图：模板里藏在轮播、文本框里面的相框也能提出来
+  if (role === 'img1') {
+    const seen = new Set<string>()
+    for (const b of blocks) {
+      if (b.type !== 'html') continue
+      for (const html of extractSingleFrames(b.props.html)) {
+        if (seen.has(html)) continue
+        seen.add(html)
+        out.push({ key: `x:${role}:t:${t.id}:frame${seen.size}`, role, block: createBlock('html', { html, label: '单图' }), from: t.name, label: `图片框 ${seen.size}（从模块里提取）`, theme: themeOf(t), now: '模块里的图片框' })
+      }
+    }
+  }
+  blocks.forEach((b, i) => out.push({ key: `x:${role}:t:${t.id}:${b.id}`, role, block: b, from: t.name, label: `#${i + 1} ${b.type === 'html' ? b.props.label : roleDef(roles[i]).name}`, theme: themeOf(t), now: roleDef(roles[i]).name }))
+  return out
+}
+
+/** 把收藏组件当作某个名称使用的候选 */
+export const componentCandidate = (c: LibraryComponent, role: RoleId): Pickable => ({ key: `x:${role}:c:${c.id}`, role, block: c.block, from: '组件库', label: c.name, theme: PLAIN_THEME, now: roleDef(componentRole(c)).name })
+
 /** 从模板或收藏组件里挑一个模块，当作某个标准名称使用 */
 function ModulePicker({ role, source, templates, comps, onClose, onPick }: {
   role: RoleId
@@ -28,37 +54,15 @@ function ModulePicker({ role, source, templates, comps, onClose, onPick }: {
   onClose: () => void
   onPick: (c: Candidate) => void
 }) {
-  const list = useMemo<(Candidate & { now: string })[]>(() => {
-    const out: (Candidate & { now: string })[] = []
-    if (source === 'template') {
-      for (const t of templates) {
-        const blocks = normalizeBlocks(t.blocks)
-        const { roles } = templateRoles(t, blocks)
-        // 单图：模板里藏在轮播、文本框里面的相框也能提出来
-        if (role === 'img1') {
-          const seen = new Set<string>()
-          for (const b of blocks) {
-            if (b.type !== 'html') continue
-            for (const html of extractSingleFrames(b.props.html)) {
-              if (seen.has(html)) continue
-              seen.add(html)
-              out.push({ key: `x:${role}:t:${t.id}:frame${seen.size}`, role, block: createBlock('html', { html, label: '单图' }), from: t.name, label: `图片框 ${seen.size}（从模块里提取）`, theme: themeOf(t), now: '模块里的图片框' })
-            }
-          }
-        }
-        blocks.forEach((b, i) => out.push({ key: `x:${role}:t:${t.id}:${b.id}`, role, block: b, from: t.name, label: `#${i + 1} ${b.type === 'html' ? b.props.label : roleDef(roles[i]).name}`, theme: themeOf(t), now: roleDef(roles[i]).name }))
-      }
-    } else {
-      // 同名的组件排在前面
-      const sorted = [...comps].sort((a, b) => Number(componentRole(b) === role) - Number(componentRole(a) === role))
-      for (const c of sorted) out.push({ key: `x:${role}:c:${c.id}`, role, block: c.block, from: '组件库', label: c.name, theme: PLAIN_THEME, now: roleDef(componentRole(c)).name })
-    }
-    return out
+  const list = useMemo<Pickable[]>(() => {
+    if (source === 'template') return templates.flatMap((t) => templateModuleCandidates(t, role))
+    // 同名的组件排在前面
+    return [...comps].sort((a, b) => Number(componentRole(b) === role) - Number(componentRole(a) === role)).map((c) => componentCandidate(c, role))
   }, [role, source, templates, comps])
   const name = roleDef(role).name
   return (
     <Modal title={`选一个模块当作「${name}」`} onClose={onClose} width={1000}>
-      <p className="hint">{source === 'template' ? `下面是所选模板里的全部模块，点一个就当作「${name}」使用（只在这次排版中生效，不改模板本身）。` : `点一个收藏组件当作「${name}」使用；同名的组件排在前面。`}</p>
+      <p className="hint">{source === 'template' ? `下面是所选模板里的全部模块，点一个就当作「${name}」使用（不改模板本身；生成后这个选择会记在模板上，下次选这个模板时沿用）。` : `点一个收藏组件当作「${name}」使用；同名的组件排在前面。`}</p>
       <div className="tm-grid">
         {list.map((c) => (
           <button key={c.key} className="tm-card pick" onClick={() => onPick(c)} data-testid="match-pick">

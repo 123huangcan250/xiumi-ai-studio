@@ -13,16 +13,21 @@ import { buildDoc, RECIPES } from '../core/layouts'
 import { normalizeOutline, parseArticle, type Outline } from '../core/outline'
 import { aiPlaceRequest, checkPlan, fixedPlacements, normalizeAiPlacements, rulePlacements, type Crowd, type PhotoUnit, type PlanCheck } from '../core/photoPlan'
 import { extractSlots } from '../core/slots'
+import { copyTexts, findSamples, sampleSources, samplesToClear, scrubSamples, type Sample, type SampleChoice } from '../core/templateCheck'
 import { templateTheme } from '../core/templateFill'
+import { rememberKit, type TemplateMemory } from '../core/templateMemory'
 import type { Block, Doc } from '../core/types'
 import { api, assetRef, type AiStatus, type Asset, type Template } from './api'
 import { BlockTuner } from './BlockTuner'
 import { builtinCandidate, KitMatch } from './KitMatch'
 import { chosenOf, kitCandidates, KitPicker, layoutOptions, resolveKit, useComponents, type Candidate, type KitChoice } from './KitPicker'
+import { recallKit, templateOfKey } from './kitRecall'
 import { Modal } from './Modal'
 import { PhotoPlanner, type PhotoGroup } from './PhotoPlanner'
 import { PlanIssues } from './PlanIssues'
+import { useRoleMemory } from './roleMemory'
 import { saveBeforeLeave, useStore } from './store'
+import { fitOf, SampleList, soloKit, TemplateCheck } from './TemplateCheck'
 
 const Copywriter = lazy(() => import('./Copywriter').then((m) => ({ default: m.Copywriter })))
 
@@ -47,6 +52,9 @@ interface Variant {
   warnings?: string[]
   /** 套用模板的结果：每个模块的来历，用于逐块调整 */
   trace?: BlockTrace[]
+  /** 模板原有的示例文字（已按选择清掉或保留） */
+  samples?: Sample[]
+  cleared?: number
 }
 
 /** 上一次套用模板的输入：逐块调整时只换模块或版式，照片位置不变 */
@@ -114,6 +122,17 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
   const [tuning, setTuning] = useState(false)
   /** 锁定的版块：role:标准名称、place:照片组 */
   const [locks, setLocks] = useState<Set<string>>(new Set())
+  const memV = useRoleMemory()
+  /** 模板原有的示例文字清掉还是保留：本次的选择，同时记在模板上 */
+  const [sampleChoice, setSampleChoice] = useState<SampleChoice>({})
+  const [samplesOpen, setSamplesOpen] = useState(false)
+  const [checking, setChecking] = useState<Template | null>(null)
+  /** 选模板时沿用的上次选择 */
+  const [recalled, setRecalled] = useState<{ id: string; name: string; roles: RoleId[]; extra: string[] }[]>([])
+  const recalledFor = useRef(new Set<string>())
+  /** 各模板的选择记忆（保存是异步的，连续改动以这里为准） */
+  const memory = useRef(new Map<string, TemplateMemory>())
+  const lastKit = useRef<Kit | null>(null)
   /** 用户对照片的描述（按素材 id），用作图注，也发给 AI 帮助把照片放到对应段落 */
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [groups, setGroups] = useState<PhotoGroup[]>([])
@@ -144,7 +163,8 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
     const from = c.key.match(/^x:[^:]+:t:([^:]+):/)?.[1]
     return !from || picked.includes(from)
   }), [extra, picked])
-  const cands = useMemo(() => [...kitCandidates(templates, picked, comps, pickedComps), ...liveExtra], [templates, picked, comps, pickedComps, liveExtra])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 名称记忆载入后重新识别
+  const cands = useMemo(() => [...kitCandidates(templates, picked, comps, pickedComps), ...liveExtra], [templates, picked, comps, pickedComps, liveExtra, memV])
   const kit = useMemo(() => resolveKit(cands, choice), [cands, choice])
   const kitMode = Object.keys(kit).length > 0
   const units = useMemo<PhotoUnit[]>(() => {
@@ -156,6 +176,58 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
     ]
     return list.filter((u) => u.photos.length).sort((a, b) => Math.min(...a.photos) - Math.min(...b.photos))
   }, [images, groups, anchors])
+
+  // ---------- 记住的选择 ----------
+  const memoryOf = (id: string) => memory.current.get(id) ?? templates.find((t) => t.id === id)?.memory ?? {}
+  /** 改模板上的选择记忆；内容没变时不保存 */
+  const saveMemory = (id: string, patch: (m: TemplateMemory) => TemplateMemory) => {
+    const before = memoryOf(id)
+    const next = patch(before)
+    if (JSON.stringify(next) === JSON.stringify(before)) return
+    memory.current.set(id, next)
+    api
+      .updateTemplate(id, { memory: next })
+      // 只改了示例文字的去留时不刷新模板列表：刷新会重新解析所有模板的模块，大模板要好几秒
+      .then((t) => JSON.stringify(next.kit) !== JSON.stringify(before.kit) && setTemplates((list) => list.map((x) => (x.id === id ? { ...x, memory: t.memory } : x))))
+      .catch((e: Error) => notify(`没能把这次的选择记到模板上：${e.message}`, 'error'))
+  }
+  /** 生成或调整后：把各名称用的模块记到所选的每个模板上 */
+  const rememberChoice = (c: KitChoice) => {
+    for (const id of picked) saveMemory(id, (m) => ({ ...m, kit: rememberKit(c, id, m.kit) }))
+  }
+  // 选上模板时沿用上次在这个模板上的选择（本次已经选过的名称不动）
+  useEffect(() => {
+    const fresh = picked.filter((id) => !recalledFor.current.has(id) && templates.some((t) => t.id === id))
+    if (!fresh.length) return
+    let next = choice
+    const add: Candidate[] = []
+    const notes: typeof recalled = []
+    let samples: SampleChoice = {}
+    for (const id of fresh) {
+      recalledFor.current.add(id)
+      const t = { ...templates.find((x) => x.id === id)!, memory: memoryOf(id) }
+      const r = recallKit(t, cands, comps, (role) => role in next)
+      if (r.roles.length) {
+        next = { ...next, ...r.choice }
+        add.push(...r.extra)
+        notes.push({ id, name: t.name, roles: r.roles, extra: r.extra.map((c) => c.key) })
+      }
+      samples = { ...t.memory?.samples, ...samples }
+    }
+    if (add.length) setExtra((x) => [...x.filter((y) => !add.some((a) => a.key === y.key)), ...add])
+    if (next !== choice) setChoice(next)
+    if (notes.length) setRecalled((x) => [...x.filter((n) => !fresh.includes(n.id)), ...notes])
+    if (Object.keys(samples).length) setSampleChoice((s) => ({ ...samples, ...s }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在新选上模板（或模板载入）时沿用一次
+  }, [picked, templates])
+  /** 这次不沿用：去掉沿用来的选择，回到默认 */
+  const forgetRecalled = () => {
+    const roles = new Set(recalled.flatMap((n) => n.roles))
+    const keys = new Set(recalled.flatMap((n) => n.extra))
+    setChoice((c) => Object.fromEntries(Object.entries(c).filter(([r]) => !roles.has(r as RoleId))))
+    setExtra((x) => x.filter((c) => !keys.has(c.key)))
+    setRecalled([])
+  }
 
   const builtin: Variant[] = useMemo(() => {
     if (!outline) return []
@@ -200,10 +272,23 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
   const hasIssue = (c: PlanCheck) => !!c.levels || c.unmatched.length > 0 || c.crowded.length > 0 || c.noLayout.length > 0
 
   /** 用上一次的照片位置和给定的模块生成结果 */
-  const showKit = (k: Kit, r0: KitRun) => {
+  const showKit = (k: Kit, r0: KitRun, sc: SampleChoice = sampleChoice) => {
+    lastKit.current = k
     const r = assemble(r0.copy, k, images.map(assetRef), r0.placements, { ratios: r0.ratios, captions: r0.captions, theme: r0.theme })
+    // 模板原有的示例文字：按选择（没选过的按默认）清掉
+    const samples = findSamples(r.doc.blocks, sampleSources(k), copyTexts(r0.copy, r0.captions))
+    const scrub = scrubSamples(r.doc.blocks, samplesToClear(samples, sc))
     const sources = [...new Set(Object.values(k).map((e) => e!.from))].map((n) => `「${n}」`).join('')
-    setTplDocs([{ key: `kit-${Date.now()}`, name: '套用模板', description: `按文案的标题级别和段落顺序，使用${sources}里选定的模块；${r0.usedAi ? 'AI 按照片描述安排了照片位置' : '照片按指定位置和章节顺序排列'}`, doc: r.doc, ai: r0.usedAi, warnings: r.warnings, trace: r.trace }])
+    setTplDocs([{ key: `kit-${Date.now()}`, name: '套用模板', description: `按文案的标题级别和段落顺序，使用${sources}里选定的模块；${r0.usedAi ? 'AI 按照片描述安排了照片位置' : '照片按指定位置和章节顺序排列'}`, doc: { ...r.doc, blocks: scrub.blocks }, ai: r0.usedAi, warnings: r.warnings, trace: r.trace, samples, cleared: scrub.cleared }])
+  }
+  /** 改一句示例文字的去留：结果马上更新，并记到这句文字所在的模板上 */
+  const toggleSample = (s: Sample, clear: boolean, tplId?: string) => {
+    const v = clear ? 'clear' : 'keep'
+    const next = { ...sampleChoice, [s.text]: v } as SampleChoice
+    setSampleChoice(next)
+    const owner = tplId ?? templateOfKey(chosenOf(cands, choice, s.role)?.key)
+    if (owner) saveMemory(owner, (m) => ({ ...m, samples: { ...m.samples, [s.text]: v } }))
+    if (lastKit.current && kitRun.current) showKit(lastKit.current, kitRun.current, next)
   }
 
   /** 套用模块：按文案结构逐项取模块；照片先按用户的指定放，其余由 AI（按照片描述）或规则安排。keep 是锁定的照片组，原样保留 */
@@ -236,6 +321,7 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
     const chosen = templates.filter((t) => picked.includes(t.id)).map((t) => ({ ...t, blocks: normalizeBlocks(t.blocks) }))
     kitRun.current = { copy, placements, captions, theme: chosen.length ? templateTheme(chosen) : undefined, ratios, usedAi }
     showKit(kit, kitRun.current)
+    rememberChoice(choice)
   }
 
   // ---------- 生成后逐块调整 ----------
@@ -262,6 +348,7 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
     }
     const next = { ...choice, [role]: key }
     setChoice(next)
+    rememberChoice(next)
     retune(nextCands, next)
   }
   const tuneLayout = (at: number, layout: RoleId | 'singles') => {
@@ -284,6 +371,7 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
     }
     if (!changed) return notify('没有可换的模块：用到的名称都只有一个模块，或者已经锁定')
     setChoice(next)
+    rememberChoice(next)
     retune(cands, next)
   }
   const toggleLock = (keys: string[], lock: boolean) =>
@@ -432,6 +520,16 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
         </select>
       )}
       {v.warnings?.map((w) => <p key={w} className="warn">{w}</p>)}
+      {v.samples && v.samples.length > 0 && (
+        <div className="samples-note" data-testid="samples-note">
+          <span>
+            {v.cleared ? `已清掉模板原有的示例文字 ${v.cleared} 处` : '模板原有的示例文字都保留了'}
+            {v.samples.length - samplesToClear(v.samples, sampleChoice).size > 0 && `，保留 ${v.samples.length - samplesToClear(v.samples, sampleChoice).size} 句`}
+          </span>
+          <button className="link" aria-expanded={samplesOpen} onClick={() => setSamplesOpen((o) => !o)} data-testid="samples-open">{samplesOpen ? '收起' : '查看、改'}</button>
+          {samplesOpen && <SampleList samples={v.samples} choice={sampleChoice} onToggle={(s, clear) => toggleSample(s, clear)} />}
+        </div>
+      )}
       <MiniPreview doc={v.doc} />
       <p className="hint">{v.doc.blocks.length} 个模块 · {compileDoc(v.doc).charCount.toLocaleString()} 字符</p>
       <button className="primary wide" disabled={!!busy} onClick={() => choose(v.doc)} data-testid={`choose-${v.key}`}>使用此方案</button>
@@ -444,6 +542,15 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
   const needs = useMemo(() => (kitMode ? kitNeeds(copyNow, units) : []), [kitMode, copyNow, units])
   const unresolved = useMemo(() => unresolvedNeeds(needs, kit, choice), [needs, kit, choice])
   const pickedTemplates = useMemo(() => templates.filter((t) => picked.includes(t.id)), [templates, picked])
+  /** 选模板前：每套模板对这篇文案的适合度。模板的模块只在模板、组件或名称记忆变化时重新解析 */
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 名称记忆载入后重新计算
+  const solos = useMemo(() => new Map(templates.map((t) => [t.id, soloKit(t, comps)])), [templates, comps, memV])
+  const fits = useMemo(() => {
+    const all = kitNeeds(copyNow, units)
+    return Object.fromEntries(templates.map((t) => [t.id, fitOf(solos.get(t.id)!, all)]))
+  }, [templates, solos, copyNow, units])
+  const refs = useMemo(() => images.map(assetRef), [images])
+  const captionsNow = useMemo(() => images.map((a) => (notes[a.id] ?? '').trim()), [images, notes])
 
   return (
     <Modal title="AI 一键排版" onClose={onClose} width={outline ? 1180 : 1120}>
@@ -522,7 +629,32 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
                 </span>
                 {images.length > 0 && <button className="link" onClick={() => { setImages([]); setGroups([]); setAnchors({}) }}>清空图片</button>}
               </div>
-              <KitPicker templates={templates} picked={picked} setPicked={setPicked} pickedComps={pickedComps} setPickedComps={setPickedComps} choice={choice} setChoice={setChoice} comps={comps} extra={liveExtra} />
+              <KitPicker templates={templates} picked={picked} setPicked={setPicked} pickedComps={pickedComps} setPickedComps={setPickedComps} choice={choice} setChoice={setChoice} comps={comps} extra={liveExtra} fits={fits} onCheck={setChecking} />
+              {recalled.length > 0 && (
+                <p className="tpl-note recall-note" data-testid="recall-note">
+                  已沿用你上次的选择：{recalled.map((n) => `「${n.name}」的${n.roles.map((r) => roleDef(r).name).join('、')}`).join('；')}。
+                  <button className="link" onClick={forgetRecalled} data-testid="recall-forget">这次不沿用</button>
+                </p>
+              )}
+              {checking && (
+                <TemplateCheck
+                  template={checking}
+                  copy={copyNow}
+                  units={units}
+                  images={refs}
+                  captions={captionsNow}
+                  comps={comps}
+                  solo={solos.get(checking.id)}
+                  picked={picked.includes(checking.id)}
+                  sampleChoice={{ ...memoryOf(checking.id).samples, ...sampleChoice }}
+                  onSample={(s, clear) => toggleSample(s, clear, checking.id)}
+                  onPick={() => {
+                    setPicked([...picked, checking.id])
+                    setChecking(null)
+                  }}
+                  onClose={() => setChecking(null)}
+                />
+              )}
               {kitMode && needs.length > 0 && (
                 <KitMatch needs={needs} kit={kit} cands={cands} choice={choice} templates={pickedTemplates} comps={comps} alert={reviewing} onUse={addCandidate} onFlatten={flatten} />
               )}

@@ -1,6 +1,7 @@
 import type { ArticleImageResult } from '../../server/articleImages'
 import type { ComponentDraft, LibraryComponent } from '../core/components'
 import type { RoleId } from '../core/roles'
+import type { TemplateMemory } from '../core/templateMemory'
 import type { Block, Doc, ImageRef, SelectionPolicy, Theme } from '../core/types'
 
 export interface Asset {
@@ -78,6 +79,8 @@ export interface Template {
   themeOverrides?: Doc['themeOverrides']
   /** 模块 id → 标准名称（用户确认过的）；没有时套用前自动识别 */
   roles?: Record<string, RoleId>
+  /** 套用时做过的选择，下次沿用 */
+  memory?: TemplateMemory
   createdAt: number
 }
 
@@ -159,7 +162,9 @@ export const api = {
   saveTemplate: (name: string, blocks: Block[], theme?: Pick<Doc, 'themeId' | 'themeOverrides'>) =>
     req<Template>('POST', '/api/templates', { name, blocks, themeId: theme?.themeId, themeOverrides: theme?.themeOverrides }),
   deleteTemplate: (id: string) => req('DELETE', `/api/templates/${id}`),
-  updateTemplate: (id: string, patch: { name?: string; roles?: Record<string, RoleId> }) => req<Template>('PUT', `/api/templates/${id}`, patch),
+  updateTemplate: (id: string, patch: { name?: string; roles?: Record<string, RoleId>; memory?: TemplateMemory | null }) => req<Template>('PUT', `/api/templates/${id}`, patch),
+  roleMemory: () => req<Record<string, RoleId>>('GET', '/api/role-memory'),
+  saveRoleMemory: (patch: { set?: Record<string, RoleId>; remove?: string[] }) => req<Record<string, RoleId>>('PUT', '/api/role-memory', patch),
   components: () => req<LibraryComponent[]>('GET', '/api/components'),
   saveComponent: (draft: ComponentDraft) => req<{ component: LibraryComponent; duplicate: boolean }>('POST', '/api/components', draft),
   updateComponent: (id: string, patch: { name?: string; tags?: string[]; kind?: string; role?: RoleId }) => req<LibraryComponent>('PUT', `/api/components/${id}`, patch),

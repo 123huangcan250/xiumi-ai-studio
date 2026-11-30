@@ -133,6 +133,10 @@
   color: #e0b46a;
 }
 
+:root[data-ui-theme='mono-dark'] .modal-mask > .modal :is(.fit-ok, .tpl-chip .fit.fit-ok, .template-check tr.missing td):not(:where(.block-html *, .html-editor *, .mini-preview *, .comp-preview *, .paste-box *, .review-suggestion *)) {
+  color: #e0b46a;
+}
+
 /* Readable HTML source controls in dark mode, outside authored content. */
 :root[data-ui-theme='mono-dark'] .workspace > .panel.right textarea.code:not(:where(.article *, .block-html *, .html-editor *, .rich-content *, .mini-preview *, .comp-preview *, .paste-box *, .review-suggestion *)) {
   font-size: 14px;

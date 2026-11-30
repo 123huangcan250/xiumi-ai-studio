@@ -12,6 +12,7 @@ import { api } from './api'
 import { parseDoc, type CollectRequest } from './componentActions'
 import { Modal } from './Modal'
 import { RoleSelect } from './RoleSelect'
+import { recalledRole, rememberRoles } from './roleMemory'
 import { useStore } from './store'
 
 interface Option {
@@ -26,6 +27,8 @@ interface Option {
   depth: number
 }
 
+/** 先用以前对同样结构的模块改过的名称，再自动识别 */
+const suggestRole = (b: Block, label: string): RoleId => recalledRole(b) ?? guessRole(b, { parse: parseDoc, label })
 const firstLabel = (b: Block) => (b.type === 'html' ? b.props.label : blockMeta(b.type).label)
 /** 选中范围的默认名称：点选的部分按内容命名，不用“画布上选中的部分” */
 const defaultName = (o: Option, b: Block) => (o.whole ? firstLabel(b) : o.key === 'picked' ? fragmentLabel(o.html, parseDoc) : o.label)
@@ -55,7 +58,7 @@ function CollectModal({ req, onClose }: { req: CollectRequest; onClose: () => vo
   const [name, setName] = useState(() => defaultName(opt, req.block))
   const blockOf = (o: Option): Block => (req.block.type === 'html' ? createBlock('html', { html: o.html, label: name, ...(source() && { source: source() }) }) : req.block)
   // 标准名称：先自动识别，用户确认或修改后才能收藏
-  const [role, setRole] = useState<RoleId>(() => guessRole(req.block.type === 'html' ? createBlock('html', { html: opt.html }) : req.block, { parse: parseDoc, label: defaultName(opt, req.block) }))
+  const [role, setRole] = useState<RoleId>(() => suggestRole(req.block.type === 'html' ? createBlock('html', { html: opt.html }) : req.block, defaultName(opt, req.block)))
   const [roleTouched, setRoleTouched] = useState(false)
   const [tags, setTags] = useState('')
   const [sourceKind, setSourceKind] = useState<SourceKind>(seed?.kind ?? req.source?.kind ?? (imported ? 'other' : 'original'))
@@ -71,7 +74,7 @@ function CollectModal({ req, onClose }: { req: CollectRequest; onClose: () => vo
     const o = options[i]
     setIndex(i)
     setName(defaultName(o, req.block))
-    if (req.block.type === 'html' && !roleTouched) setRole(guessRole(createBlock('html', { html: o.html }), { parse: parseDoc, label: defaultName(o, req.block) }))
+    if (req.block.type === 'html' && !roleTouched) setRole(suggestRole(createBlock('html', { html: o.html }), defaultName(o, req.block)))
   }
   const preview = useMemo(() => displayHtml(compileBlock(req.block.type === 'html' ? createBlock('html', { html: opt.html }) : req.block, theme)), [req.block, opt, theme])
   const save = async () => {
@@ -82,6 +85,8 @@ function CollectModal({ req, onClose }: { req: CollectRequest; onClose: () => vo
         parseDoc,
       )
       const r = await api.saveComponent(draft)
+      // 用户改了自动识别的名称：同样结构的模块以后也这样识别
+      if (roleTouched) await rememberRoles([{ block: draft.block, role, guess: guessRole(draft.block, { parse: parseDoc, label: name }) }]).catch(() => 0)
       setSaved((s) => new Set(s).add(opt.key))
       window.dispatchEvent(new Event('components-changed'))
       notify(r.duplicate ? `已有结构相同的组件「${r.component.name}」，没有重复收藏` : `已收藏组件「${name.trim() || '未命名组件'}」`)

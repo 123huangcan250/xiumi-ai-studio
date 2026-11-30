@@ -618,3 +618,25 @@ textarea.code { font-family: Consolas, 'Courier New', monospace; font-size: 12px
 .tuner-ctrl { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 13px; }
 .tuner-ctrl select { max-width: 100%; }
 @media (max-width: 720px) { .tuner-row { grid-template-columns: minmax(0, 1fr); } }
+/* 模板体检：模板旁的适合度、体检报告、示例文字列表 */
+.tpl-chip .fit { font-size: 11px; padding: 0 6px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.tpl-chip .fit + .link { color: var(--brand); border-left: 1px solid var(--line); padding-left: 6px; }
+.fit-good, .tpl-chip .fit.fit-good { color: var(--ok); }
+.fit-ok, .tpl-chip .fit.fit-ok { color: #b25b00; }
+.fit-poor, .tpl-chip .fit.fit-poor { color: var(--danger); }
+.recall-note .link { padding: 0 0 0 6px; }
+.template-check h5 { margin: 14px 0 6px; font-size: 13px; display: flex; gap: 8px; align-items: baseline; }
+.template-check h5 small { font-weight: normal; color: var(--faint); }
+.template-check .kit-table th { width: auto; white-space: normal; min-width: 150px; }
+.template-check .kit-table th small { color: var(--faint); }
+.template-check tr.missing td { color: #b25b00; }
+.fit-verdict { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin: 0 0 8px; padding: 8px 10px; border-radius: var(--radius); border: 1px solid currentColor; }
+.fit-verdict small { color: var(--sub); }
+.sample-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.sample-list li { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); }
+.sample-list li.clear .sample-text { text-decoration: line-through; color: var(--faint); }
+.sample-list .check { display: inline-flex; gap: 6px; align-items: baseline; }
+.sample-list small { color: var(--faint); }
+.samples-note { font-size: 12px; margin: 6px 0; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.samples-note .link { padding: 0; }
+.samples-note .sample-list { flex-basis: 100%; }

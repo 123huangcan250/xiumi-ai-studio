@@ -5,13 +5,14 @@ import { blockMeta } from '../core/blocks'
 import { compileBlock } from '../core/compiler'
 import { fingerprint, HUE_FAMILIES, KIND_LABEL, searchComponents, SOURCE_LABEL, type HueFamily, type LibraryComponent } from '../core/components'
 import { displayHtml } from '../core/images'
-import { ROLES, roleDef, type RoleId } from '../core/roles'
+import { guessRole, ROLES, roleDef, type RoleId } from '../core/roles'
 import { buildCatalog, type Part, type PartKind } from '../core/templateFill'
 import { resolveTheme } from '../core/themes'
 import type { Block, Doc } from '../core/types'
 import { api, type Template } from './api'
 import { componentRole, insertComponent, openCollect, parseDoc } from './componentActions'
 import { RoleSelect } from './RoleSelect'
+import { rememberRoles } from './roleMemory'
 import { useStore } from './store'
 
 /** 进入可视区才渲染预览：组件可能很大（含 SVG 轮播），离开可视区就卸载 */
@@ -67,7 +68,10 @@ function ComponentCard({ c, doc, onChanged }: { c: LibraryComponent; doc: Doc; o
               className="accent"
               data-testid="component-edit-save"
               onClick={async () => {
+                const before = componentRole(c)
                 await api.updateComponent(c.id, { name, tags: tags.split(/[\s,，、]+/), role })
+                // 改了名称：同样结构的模块（其他组件、模板里）以后也按这个名称识别
+                if (role !== before) await rememberRoles([{ block: c.block, role, guess: guessRole(c.block, { parse: parseDoc, label: name }) }]).catch(() => 0)
                 setEditing(false)
                 onChanged()
               }}
