@@ -2,6 +2,7 @@ import { loadIfUnchanged } from './documentNavigation'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { buildFromDesign, normalizeDesign, outlineBrief } from '../core/aiDesign'
 import { assemble, kitLevels, type Kit, type Placement } from '../core/assemble'
+import { classifyPaste, sortFiles, type Intake } from '../core/intake'
 import { kitNeeds, nextKey, placementKey, unresolvedNeeds, type BlockTrace } from '../core/kitMatch'
 import { HEADING_ROLES, roleDef, type RoleId } from '../core/roles'
 import { normalizeBlocks } from '../core/blocks'
@@ -19,6 +20,7 @@ import { rememberKit, type TemplateMemory } from '../core/templateMemory'
 import type { Block, Doc } from '../core/types'
 import { api, assetRef, type AiStatus, type Asset, type Template } from './api'
 import { BlockTuner } from './BlockTuner'
+import { DraftLengthPanel } from './DraftLength'
 import { builtinCandidate, KitMatch } from './KitMatch'
 import { chosenOf, kitCandidates, KitPicker, layoutOptions, resolveKit, useComponents, type Candidate, type KitChoice } from './KitPicker'
 import { recallKit, templateOfKey } from './kitRecall'
@@ -30,6 +32,8 @@ import { saveBeforeLeave, useStore } from './store'
 import { fitOf, SampleList, soloKit, TemplateCheck } from './TemplateCheck'
 
 const Copywriter = lazy(() => import('./Copywriter').then((m) => ({ default: m.Copywriter })))
+// 导入推文和这里互相引用：按需加载，避免循环导入
+const ArticleImportModal = lazy(() => import('./ArticleImport').then((m) => ({ default: m.ArticleImportModal })))
 
 /** 版式缩略预览：真实编译结果按比例缩小 */
 function MiniPreview({ doc }: { doc: Doc }) {
@@ -148,6 +152,41 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
   const [enrichAsk, setEnrichAsk] = useState(false)
   const [enriched, setEnriched] = useState<{ before: string; changes: string[]; check: EnrichCheck } | null>(null)
   const noteOf = (a: Asset) => (notes[a.id] ?? '').trim()
+  /** 把文章交给我：粘贴的是链接或排好版的推文时，问一下怎么用 */
+  const [intake, setIntake] = useState<(Intake & { plain: string }) | null>(null)
+  const [article, setArticle] = useState<{ url?: string; html?: string; mode?: 'keep' | 'relayout' } | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const onPasteText = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const plain = e.clipboardData.getData('text/plain')
+    const kind = classifyPaste(plain, e.clipboardData.getData('text/html'))
+    if (kind.kind === 'text') return setIntake(null)
+    e.preventDefault()
+    setIntake({ ...kind, plain })
+  }
+  /** 拖进来的文件：文稿读出文字（Word 里的图片一起加入），照片加入照片列表 */
+  const onDropFiles = (e: React.DragEvent<HTMLTextAreaElement>) => {
+    setDragging(false)
+    const files = Array.from(e.dataTransfer.files)
+    if (!files.length) return
+    e.preventDefault()
+    const { docs, images: pics, other } = sortFiles(files)
+    if (other.length) notify(`不支持的文件：${other.map((f) => f.name).join('、')}（可以拖入 Word、Markdown、TXT 和图片）`, 'error')
+    if (docs.length > 1) notify('一次只能导入一篇文稿，已使用第一个', 'error')
+    run(async () => {
+      if (docs[0]) {
+        const r = await api.importFile(docs[0])
+        setText(r.text)
+        if (r.assets.length) setImages((x) => [...x, ...r.assets])
+      }
+      if (pics.length) {
+        const dt = new DataTransfer()
+        pics.forEach((f) => dt.items.add(f))
+        const r = await api.uploadAssets(dt.files)
+        setImages((x) => [...x, ...r])
+      }
+      window.dispatchEvent(new Event('assets-changed'))
+    }, docs.length ? '导入文稿…' : '上传图片…')
+  }
 
   const refreshTemplates = () => api.templates().then(setTemplates).catch(() => {})
   useEffect(() => {
@@ -532,6 +571,7 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
       )}
       <MiniPreview doc={v.doc} />
       <p className="hint">{v.doc.blocks.length} 个模块 · {compileDoc(v.doc).charCount.toLocaleString()} 字符</p>
+      <DraftLengthPanel doc={v.doc} slim={false} compact />
       <button className="primary wide" disabled={!!busy} onClick={() => choose(v.doc)} data-testid={`choose-${v.key}`}>使用此方案</button>
     </div>
   )
@@ -615,13 +655,59 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
                 </button>
               </div>
               <textarea
-                className="import-text"
+                className={`import-text${dragging ? ' dragging' : ''}`}
                 rows={12}
                 value={text}
-                placeholder={'粘贴活动推文正文。第一行用「# 」写标题；一级标题用「## 」、二级标题用「### 」、三级标题用「#### 」单独成行（没有标记时，短行会被识别为一级标题）；“09:00 签到”这类行会被识别为时间轴；|分隔的行会被识别为表格'}
+                placeholder={'把文章交给我：粘贴文案，或公众号文章链接、在公众号 / 秀米里复制的推文；也可以把 Word、Markdown 文件和照片拖进来。\n\n文案的写法：第一行用「# 」写标题；一级标题用「## 」、二级标题用「### 」、三级标题用「#### 」单独成行（没有标记时，短行会被识别为一级标题）；“09:00 签到”这类行会被识别为时间轴；|分隔的行会被识别为表格'}
                 onChange={(e) => setText(e.target.value)}
+                onPaste={onPasteText}
+                onDragOver={(e) => {
+                  if (!e.dataTransfer.types.includes('Files')) return
+                  e.preventDefault()
+                  setDragging(true)
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={onDropFiles}
                 data-testid="import-text"
               />
+              {intake && intake.kind !== 'text' && (
+                <div className="intake-box" data-testid="intake">
+                  <h5>{intake.kind === 'url' ? '这是一个文章链接' : `粘贴的是排好版的推文${intake.images ? `（${intake.images} 张图片）` : ''}`}</h5>
+                  <p className="hint">
+                    {intake.kind === 'url'
+                      ? '抓取这篇文章后，可以保留原样式导入为新项目，也可以提取文字和图片，在这里重新排版。'
+                      : '可以保留原样式导入为新项目（能存成模板），也可以只提取文字和图片，在这里套用模板重新排版。'}
+                  </p>
+                  <div className="row gap wrap">
+                    {intake.kind === 'url' ? (
+                      <button className="primary" onClick={() => (setArticle({ url: intake.url }), setIntake(null))} data-testid="intake-fetch">抓取这篇文章</button>
+                    ) : (
+                      <>
+                        <button className="primary" onClick={() => (setArticle({ html: intake.html, mode: 'relayout' }), setIntake(null))} data-testid="intake-relayout">提取内容，在这里重新排版</button>
+                        <button onClick={() => (setArticle({ html: intake.html, mode: 'keep' }), setIntake(null))} data-testid="intake-keep">保留原样式导入</button>
+                      </>
+                    )}
+                    <button onClick={() => (setText((t) => (t ? `${t}\n` : '') + intake.plain), setIntake(null))} data-testid="intake-text">只当作文字粘贴</button>
+                  </div>
+                </div>
+              )}
+              {article && (
+                <Suspense fallback={null}>
+                  <ArticleImportModal
+                    initialUrl={article.url}
+                    initialHtml={article.html}
+                    initialMode={article.mode}
+                    onClose={() => setArticle(null)}
+                    onImported={onClose}
+                    onRelayout={(r) => {
+                      setText(r.text)
+                      setImages((x) => [...x, ...r.images])
+                      setArticle(null)
+                      notify(`已提取文字和 ${r.images.length} 张图片，选好模板后生成`)
+                    }}
+                  />
+                </Suspense>
+              )}
               <div className="row gap wrap">
                 <span className="hint">
                   正文 {text.replace(/\s/g, '').length} 字 · 图片 {images.length} 张

@@ -2,10 +2,12 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { compileDoc, variantUrl } from '../core/compiler'
 import { docToMarkdown } from '../core/exporters'
 import { displayHtml } from '../core/images'
+import { slimHtml } from '../core/slim'
 import { splitForXiumi, xiumiReport, xiumiSvgBoxes } from '../core/xiumiExport'
 import { AiSettingsModal } from './AiSettingsModal'
 import { api, type AppInfo, type VersionSummary } from './api'
 import { DataModal } from './DataModal'
+import { DRAFT_LIMIT, draftLength, DraftLengthPanel } from './DraftLength'
 import { Modal } from './Modal'
 import { Help } from './Help'
 import { flushSave, normalizeDoc, saveConflictCopy, saveNow, useStore } from './store'
@@ -131,6 +133,8 @@ function ExportModal({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState('')
   const [report, setReport] = useState<{ charCount: number; warnings: string[] } | null>(null)
   const [draftOpen, setDraftOpen] = useState(false)
+  /** 压缩 HTML（看起来不变）：超出草稿箱上限时默认打开 */
+  const [slim, setSlim] = useState(() => draftLength(doc).raw >= DRAFT_LIMIT)
   useEffect(() => {
     api.wechatStatus().then(setWx).catch(() => setWx({ configured: false }))
   }, [])
@@ -156,7 +160,13 @@ function ExportModal({ onClose }: { onClose: () => void }) {
   const copy = async () => {
     setBusy('准备中…')
     try {
-      const compiled = compileForWechat(doc, mode, setBusy).then((r) => (setReport(r), assertReplayOk(r).html))
+      const compiled = compileForWechat(doc, mode, setBusy).then((r) => {
+        // 先显示检查报告：编辑回放没通过时，报告里要能看到原因
+        const out = slim ? slimHtml(r.html).html : r.html
+        setReport({ ...r, charCount: out.length })
+        assertReplayOk(r)
+        return out
+      })
       const how = await copyRichText(compiled)
       notify(`已复制（${how === 'clipboard-api' ? '富文本' : '兼容模式'}），到公众号后台编辑器中 Ctrl+V 粘贴`)
     } catch (e: any) {
@@ -168,6 +178,7 @@ function ExportModal({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="导出与发布" onClose={onClose} width={620}>
+      <DraftLengthPanel doc={doc} slim={slim} setSlim={setSlim} />
       <section className="export-section">
         <h4>复制到公众号后台</h4>
         <div className="seg">
@@ -267,12 +278,12 @@ function ExportModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </section>
-      {draftOpen && <DraftModal onClose={() => setDraftOpen(false)} />}
+      {draftOpen && <DraftModal slim={slim} onClose={() => setDraftOpen(false)} />}
     </Modal>
   )
 }
 
-function DraftModal({ onClose }: { onClose: () => void }) {
+function DraftModal({ onClose, slim }: { onClose: () => void; slim: boolean }) {
   const doc = useStore((s) => s.doc)
   const notify = useStore((s) => s.notify)
   const [confirmed, setConfirmed] = useState(false)
@@ -284,9 +295,10 @@ function DraftModal({ onClose }: { onClose: () => void }) {
     try {
       setBusy('上传图片…')
       const r = assertReplayOk(await compileForWechat(doc, 'wechat', setBusy))
-      if (r.charCount >= 20000) throw new Error(`正文 HTML ${r.charCount} 字符，超过接口 20,000 字符上限。请精简模块，或使用“复制到公众号后台”。`)
+      const html = slim ? slimHtml(r.html).html : r.html
+      if (html.length >= DRAFT_LIMIT) throw new Error(`正文 HTML ${html.length} 字符${slim ? '（已压缩）' : ''}，超过接口 20,000 字符上限。可以在「导出与发布」里${slim ? '' : '勾选压缩 HTML、'}拆成几篇，或使用“复制到公众号后台”。`)
       setBusy('创建草稿…')
-      const res = await api.wechatDraft({ title: doc.title, author: doc.author, digest: doc.digest, html: r.html, cover: cover!, confirm: true })
+      const res = await api.wechatDraft({ title: doc.title, author: doc.author, digest: doc.digest, html, cover: cover!, confirm: true })
       setResult(`草稿已创建，media_id：${res.media_id}。请到公众号后台「草稿箱」中检查后再手动发布。`)
       notify('已推送到草稿箱')
     } catch (e: any) {
@@ -408,8 +420,8 @@ export function Toolbar() {
       <button className="toolbar-secondary" id="toolbar-history" onClick={() => (setMoreOpen(false), saveNow(), setModal('versions'))}>历史版本</button>
       <button onClick={() => setModal('preview')} data-testid="open-preview">📱 手机预览</button>
       <button className="toolbar-secondary" id="toolbar-models" onClick={() => (setMoreOpen(false), setModal('ai'))} data-testid="open-ai-settings">⚙ AI 模型</button>
-      <button onClick={() => setModal('article')} data-testid="open-article-import">⤓ 导入推文</button>
-      <button className="accent" onClick={() => (setWizardTemplates(undefined), setModal('import'))} data-testid="open-import">✨ AI 一键排版</button>
+      <button onClick={() => setModal('article')} data-testid="open-article-import" title="保留原样式导入一篇公众号推文（链接或复制的富文本），可以存成模板">⤓ 导入推文</button>
+      <button className="accent" onClick={() => (setWizardTemplates(undefined), setModal('import'))} data-testid="open-import" title="把文章交给我：粘贴文案、文章链接或复制的推文，拖入 Word 和照片，自动判断怎么处理">✨ AI 一键排版</button>
       <button className="primary" onClick={() => setModal('export')} data-testid="open-export">导出 / 发布</button>
       <button className="toolbar-secondary" id="toolbar-data" onClick={() => (setMoreOpen(false), setModal('data'))} data-testid="open-data" title="数据保存位置、备份与恢复、从旧版本迁移">💾 数据</button>
       {info?.canQuit && <button onClick={doQuit} data-testid="quit-app" title="关闭 XIUMI AI Studio">⏻ 退出</button>}

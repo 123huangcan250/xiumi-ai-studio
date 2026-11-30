@@ -111,6 +111,12 @@ export function LeftPanel() {
   useEffect(() => {
     if (tab === 'projects') refreshProjects()
   }, [tab, refreshProjects, docId])
+  // 拆成几篇等在别处另存的项目
+  useEffect(() => {
+    const p = () => refreshProjects()
+    window.addEventListener('projects-changed', p)
+    return () => window.removeEventListener('projects-changed', p)
+  }, [refreshProjects])
 
   const upload = async (files: FileList | null) => {
     if (!files?.length) return
