@@ -24,6 +24,8 @@ export interface ImageSlot {
   src: string
   /** 装饰图（图标、花边、动图贴纸、内嵌小图）：套用模板时保留原图 */
   decor: boolean
+  /** 只因为地址像 PNG 才算装饰（公众号里的照片也常存成 PNG）：有实测比例时以比例为准 */
+  soft?: boolean
 }
 export type Slot = TextSlot | ImageSlot
 export type Parse = (s: string) => Document
@@ -178,19 +180,27 @@ function textSlot(id: string, node: Node, ctx: Element): TextSlot {
   return { id, kind: 'text', role, text, max, tight }
 }
 
-function isDecorImg(img: Element) {
+/**
+ * 装饰图：'hard' 一定是装饰（内嵌小图、动图贴纸、很窄的图标）；
+ * 'soft' 只因为地址像 PNG——公众号的花边、标题字图多是 PNG，但截图、人像也常存成 PNG，
+ * 所以这类图量过原图比例后可以改判为照片（见 isPhotoSlot）。
+ */
+function decorKind(img: Element): 'hard' | 'soft' | null {
   const src = img.getAttribute('src') ?? ''
-  // 内嵌小图、动图贴纸；公众号里的 PNG 多是花边、标题字图和图标，照片几乎都是 JPG
-  if (/^data:/i.test(src) || /wx_fmt=(gif|png)|mmbiz_(gif|png)|\.gif(\?|$)/i.test(src)) return true
+  if (/^data:/i.test(src) || /wx_fmt=gif|mmbiz_gif|\.gif(\?|$)/i.test(src)) return 'hard'
   // 自身或外层容器很窄：图标、小装饰（三栏照片约 33%，仍算照片位）
   for (let cur: Element | null = img, depth = 0; cur && depth < 4; cur = cur.parentElement, depth++) {
     const st = cur.getAttribute('style') ?? ''
     const px = st.match(/(?:^|;)\s*(?:max-)?width:\s*([\d.]+)px/i)?.[1]
-    if (px && Number(px) > 0 && Number(px) < 120) return true
+    if (px && Number(px) > 0 && Number(px) < 120) return 'hard'
     const pct = st.match(/(?:^|;)\s*width:\s*([\d.]+)%/i)?.[1]
-    if (pct && Number(pct) < 24) return true
+    if (pct && Number(pct) < 24) return 'hard'
   }
-  return false
+  return /wx_fmt=png|mmbiz_png/i.test(src) ? 'soft' : null
+}
+
+function isDecorImg(img: Element) {
+  return decorKind(img) !== null
 }
 
 interface Hit {
@@ -203,7 +213,10 @@ function scan(root: Element): Hit[] {
   const hits: Hit[] = []
   let t = 0
   let im = 0
-  const addImg = (img: Element) => hits.push({ slot: { id: `i${im++}`, kind: 'image', src: img.getAttribute('src') ?? '', decor: isDecorImg(img) }, node: img })
+  const addImg = (img: Element) => {
+    const kind = decorKind(img)
+    hits.push({ slot: { id: `i${im++}`, kind: 'image', src: img.getAttribute('src') ?? '', decor: kind !== null, ...(kind === 'soft' && { soft: true }) }, node: img })
+  }
   const visit = (el: Element) => {
     for (const n of Array.from(el.childNodes)) {
       if (n.nodeType === 3) {
@@ -248,9 +261,11 @@ function ratioOf(img: Element, src: string, ratios?: Record<string, number>): nu
  * ratios 由浏览器测得：值为高宽比，0 表示原图太小（图标）。
  */
 export function isPhotoSlot(s: ImageSlot, ratios?: Record<string, number>) {
-  if (s.decor) return false
   const r = ratios?.[s.src]
-  return r === undefined || (r >= 0.45 && r <= 2.2)
+  const fits = r !== undefined && r >= 0.45 && r <= 2.2
+  // 只因 PNG 算装饰的图：量过比例、不是细长条也不是图标，就是照片
+  if (s.decor) return !!s.soft && fits
+  return r === undefined || fits
 }
 
 export const fitOf = (ratio: number) => `100:${Math.min(999, Math.max(1, Math.round(ratio * 100)))}`

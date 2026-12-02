@@ -3,6 +3,8 @@ import { useMemo, useState } from 'react'
 import { createBlock, normalizeBlocks } from '../core/blocks'
 import type { LibraryComponent } from '../core/components'
 import type { Kit } from '../core/assemble'
+import { LEVEL_NAMES, type Copy } from '../core/copy'
+import { outlineRows } from '../core/headingPlan'
 import { builtinBlock, needMet, type KitNeed } from '../core/kitMatch'
 import { roleDef, type RoleId } from '../core/roles'
 import { extractSingleFrames } from '../core/slots'
@@ -83,6 +85,9 @@ function ModulePicker({ role, source, templates, comps, onClose, onPick }: {
 }
 
 export function KitMatch(props: {
+  /** 按目前的安排生成时，各级标题分别是什么 */
+  copy: Copy
+  onArrange: () => void
   needs: KitNeed[]
   kit: Kit
   cands: Candidate[]
@@ -96,6 +101,7 @@ export function KitMatch(props: {
 }) {
   const { needs, kit, cands, choice, templates, comps } = props
   const [picking, setPicking] = useState<{ role: RoleId; source: 'template' | 'component' } | null>(null)
+  const rows = useMemo(() => outlineRows(props.copy), [props.copy])
   const missing = needs.filter((n) => !needMet(n, kit) && choice[n.role] !== 'none').length
   return (
     <div className={`kit-match${props.alert && missing ? ' alert' : ''}`} data-testid="kit-match">
@@ -103,6 +109,23 @@ export function KitMatch(props: {
         匹配预览
         <small>{missing ? `缺 ${missing} 个模块，生成前请决定怎么补` : '文案要用的模块都有了'}</small>
       </h5>
+      <div className="kit-outline" data-testid="kit-outline">
+        <div className="ko-head">
+          <b>按目前的安排生成，标题是这样的：</b>
+          <button className="link" onClick={props.onArrange} data-testid="arrange-open">标题级别不对？自己安排标题</button>
+        </div>
+        <ul>
+          <li className="ko-title"><span className="ko-lv">推文标题</span>{props.copy.title}</li>
+          {rows.map((r, i) => (
+            <li key={i} className={`ko-lv${r.level}`} style={{ paddingLeft: r.level * 16 }} data-testid="kit-outline-row">
+              <span className="ko-lv">{LEVEL_NAMES[r.level - 1]}</span>
+              {r.text}
+              <small>{r.paras ? `（下面 ${r.paras} 段正文）` : '（下面没有正文）'}</small>
+            </li>
+          ))}
+          {!rows.length && <li className="ko-none">没有识别到标题，整篇都当作正文。</li>}
+        </ul>
+      </div>
       <table className="kit-table">
         <tbody>
           {needs.map((n) => {

@@ -27,15 +27,20 @@ export interface Outline {
 const emptySection = (heading: string): OutlineSection => ({ heading, paragraphs: [], quotes: [], timeline: [], people: [], imageRefs: [] })
 
 const HEADING_RE = /^(第[一二三四五六七八九十\d]+[章节部分篇]|[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）|\d{1,2}[.、．]\s*\S)/
-const TIME_RE = /^(\d{1,2}[:：]\d{2}(\s*[-–~至]\s*\d{1,2}[:：]\d{2})?|\d{1,2}月\d{1,2}日|上午|下午|晚上|Day\s*\d+)/i
+export const TIME_RE = /^(\d{1,2}[:：]\d{2}(\s*[-–~至]\s*\d{1,2}[:：]\d{2})?|\d{1,2}月\d{1,2}日|上午|下午|晚上|Day\s*\d+)/i
 // 时间与环节之间的分隔符：空白（含全角空格 U+3000）、竖线、逗号、冒号
 const SEP_RE = new RegExp('^[\\s' + String.fromCharCode(0x3000) + '|丨,，、:：]+')
 const QUOTE_RE =/^[“"「](.{6,120})[”"」]\s*(?:[—–-]{1,2}\s*(.{1,30}))?$/
 const SAID_RE = /^(.{2,12}?)(?:表示|说|谈到|指出|感慨道|分享道)[，：:,]\s*[“"「](.{6,150})[”"」]/
-const CREDIT_RE = /^(文字|文\s*字|图片|摄影|编辑|排版|审核|责编|供稿|来源|文|图)[\s：:|丨/]/
+export const CREDIT_RE = /^(文字|文\s*字|图片|摄影|编辑|排版|审核|责编|供稿|来源|文|图)[\s：:|丨/]/
+const BULLET_RE = /^[·•●▪◆■*-]\s*\S/
+/** 第一行常写成“标题：xxx”，标签不是标题的一部分 */
+export const TITLE_LABEL_RE = /^(推文标题|文章标题|标题)\s*[：:]\s*/
 
 /** 判断纯文本中的一行是否像小标题 */
-function looksLikeHeading(line: string): boolean {
+export function looksLikeHeading(line: string): boolean {
+  // 带项目符号的是列表项，不是小标题
+  if (BULLET_RE.test(line)) return false
   if (HEADING_RE.test(line)) return line.length <= 30
   return line.length >= 2 && line.length <= 16 && !/[，。！？；,.!?;：:]$/.test(line) && !/[，。]/.test(line)
 }
@@ -75,13 +80,18 @@ export function normalizeOutline(raw: any, fallback: Outline): Outline {
   }
 }
 
-export function parseArticle(input: string): Outline {
-  const text = input.replace(/\r\n?/g, '\n').trim()
-  const isMd = /^#{1,3}\s/m.test(text) || /!\[[^\]]*\]\([^)]+\)/.test(text)
-  return isMd ? parseMarkdown(text) : parsePlain(text)
+export interface ParseOptions {
+  /** 保留没有正文的小标题（后面直接跟着下一个小标题的，例如“主讲内容”后面直接是各个环节的名称） */
+  keepEmpty?: boolean
 }
 
-function finalize(o: Outline): Outline {
+export function parseArticle(input: string, opts: ParseOptions = {}): Outline {
+  const text = input.replace(/\r\n?/g, '\n').trim()
+  const isMd = /^#{1,3}\s/m.test(text) || /!\[[^\]]*\]\([^)]+\)/.test(text)
+  return isMd ? parseMarkdown(text, opts) : parsePlain(text, opts)
+}
+
+function finalize(o: Outline, opts: ParseOptions = {}): Outline {
   // 从段落中识别引语、时间安排、人物、署名
   const credits: string[] = []
   const allSections = [{ paragraphs: o.intro } as OutlineSection, ...o.sections]
@@ -122,7 +132,7 @@ function finalize(o: Outline): Outline {
   // 标题后紧跟的短句视为副标题，不再重复出现在导语中
   if (!o.subtitle && o.intro.length > 1 && o.intro[0].length <= 50) o.subtitle = o.intro.shift()!
   if (!o.subtitle) o.subtitle = (o.intro[0] ?? o.sections[0]?.paragraphs[0] ?? '').split(/[。！？]/)[0].slice(0, 36)
-  o.sections = o.sections.filter((s) => s.paragraphs.length || s.timeline.length || s.quotes.length || s.table || s.imageRefs.length || s.people.length)
+  if (!opts.keepEmpty) o.sections = o.sections.filter((s) => s.paragraphs.length || s.timeline.length || s.quotes.length || s.table || s.imageRefs.length || s.people.length)
   return o
 }
 
@@ -130,10 +140,10 @@ function baseOutline(): Outline {
   return { title: '', subtitle: '', kicker: '活动回顾', meta: '', intro: [], sections: [], highlights: [], ending: { text: '感谢阅读', author: '', note: '欢迎关注，获取更多活动资讯' } }
 }
 
-function parsePlain(text: string): Outline {
+function parsePlain(text: string, opts: ParseOptions = {}): Outline {
   const o = baseOutline()
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
-  o.title = (lines.shift() ?? '未命名推文').replace(/^#+\s*/, '')
+  o.title = (lines.shift() ?? '未命名推文').replace(/^#+\s*/, '').replace(TITLE_LABEL_RE, '')
   let cur: OutlineSection | null = null
   for (const line of lines) {
     if (line.startsWith('|')) {
@@ -151,10 +161,10 @@ function parsePlain(text: string): Outline {
     } else if (cur) cur.paragraphs.push(line)
     else o.intro.push(line)
   }
-  return finalize(o)
+  return finalize(o, opts)
 }
 
-function parseMarkdown(text: string): Outline {
+function parseMarkdown(text: string, opts: ParseOptions = {}): Outline {
   const o = baseOutline()
   const tokens = marked.lexer(text)
   let cur: OutlineSection | null = null
@@ -183,5 +193,5 @@ function parseMarkdown(text: string): Outline {
     }
   }
   if (!o.title) o.title = o.intro.shift() ?? '未命名推文'
-  return finalize(o)
+  return finalize(o, opts)
 }

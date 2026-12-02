@@ -1,6 +1,6 @@
 // 照片面板：写照片描述；勾选几张照片组成一组（必须放进同一个多图版式）；指定照片或组放在文案中某一句话后面。
 import { useMemo, useState } from 'react'
-import { findAnchor, parseCopy, sectionOf } from '../core/copy'
+import { findAnchor, LEVEL_NAMES, parseCopy, sectionOf } from '../core/copy'
 import { roleDef, rolesForPhotos, type RoleId } from '../core/roles'
 import type { Asset } from './api'
 
@@ -15,12 +15,35 @@ export interface PhotoGroup {
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
 function AnchorInput({ value, onChange, text, testId }: { value: string; onChange: (v: string) => void; text: string; testId?: string }) {
-  const copy = useMemo(() => (value.trim() ? parseCopy(text) : null), [value, text])
-  const hit = copy ? findAnchor(copy, value) : ''
+  const copy = useMemo(() => parseCopy(text), [text])
+  const hit = value.trim() ? findAnchor(copy, value) : ''
+  // 标题和正文都能当位置：照片可以放在任何一个标题（例如“主讲人”）或任何一段后面
+  const here = hit ? copy.items.find((i) => i.id === hit) : undefined
+  const clip = (s: string) => (s.length > 22 ? s.slice(0, 22) + '…' : s)
   return (
     <div className="anchor">
-      <input value={value} onChange={(e) => onChange(e.target.value)} placeholder="放在这句话后面（从正文复制一句，可不填）" data-testid={testId} />
-      {value.trim() && <small className={hit ? 'ok' : 'bad'}>{hit ? `✓ 在「${sectionOf(copy!, hit)}」` : '✗ 正文里找不到这句话'}</small>}
+      <input value={value} onChange={(e) => onChange(e.target.value)} placeholder="放在哪一句后面：标题或正文都行（可从下拉里选，可不填）" data-testid={testId} />
+      {copy.items.length > 0 && (
+        <select
+          value=""
+          aria-label="从文案里选位置"
+          onChange={(e) => {
+            const it = copy.items.find((i) => i.id === e.target.value)
+            if (it) onChange(it.text.replace(/\*\*/g, ''))
+          }}
+          data-testid={testId ? `${testId}-pick` : undefined}
+        >
+          <option value="">从文案里选位置…</option>
+          {copy.items.map((i) => (
+            <option key={i.id} value={i.id}>{i.kind === 'heading' ? `【${LEVEL_NAMES[i.level - 1]}】${clip(i.text)}` : clip(i.text)}</option>
+          ))}
+        </select>
+      )}
+      {value.trim() && (
+        <small className={hit ? 'ok' : 'bad'}>
+          {hit ? `✓ 在${here?.kind === 'heading' ? `标题「${clip(here.text)}」后面` : `「${sectionOf(copy, hit)}」里`}` : '✗ 文案里找不到这句话（标题也可以填）'}
+        </small>
+      )}
     </div>
   )
 }

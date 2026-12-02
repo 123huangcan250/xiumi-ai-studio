@@ -1,5 +1,6 @@
 // 模块的标准名称：模板里的每个模块、收藏的每个组件都归到一个标准名称下（一级标题、双图左右、图片轮播……）。
 // 套用模板时按名称取模块，同一个名称只用一个模块，所以整篇推文的标题、图片版式前后一致，也不会混进临时拼出来的版块。
+import { knownRatios } from './imageRatios'
 import { isCarousel } from './fragments'
 import { extractSlots, isPhotoSlot, type ImageSlot, type Parse, type TextSlot } from './slots'
 import type { Block } from './types'
@@ -127,10 +128,18 @@ interface Probe {
   boxy: boolean
 }
 
-function probe(html: string, parse: Parse, ratios?: Record<string, number>): Probe {
+function probe(html: string, parse: Parse, given?: Record<string, number>): Probe {
+  const ratios = given ?? knownRatios()
   const slots = extractSlots(html, parse)
   const root = rootOf(html, parse)
-  const photoSlots = slots.filter((s): s is ImageSlot => s.kind === 'image' && isPhotoSlot(s, ratios))
+  // 只因 PNG 算装饰、又没量过原图的图：占行宽三成到八成半的多半是照片（通栏的才可能是花边、标题字图）
+  const looksLikePhoto = (s: ImageSlot) => {
+    if (!s.soft || ratios[s.src] !== undefined) return false
+    const img = Array.from(root.querySelectorAll('img')).find((i) => i.getAttribute('src') === s.src)
+    const share = img ? widthShare(img, root) : 1
+    return share >= 0.3 && share <= 0.85
+  }
+  const photoSlots = slots.filter((s): s is ImageSlot => s.kind === 'image' && (isPhotoSlot(s, ratios) || looksLikePhoto(s)))
   const photoSrcs = new Set(photoSlots.map((s) => s.src))
   const imgs = Array.from(root.querySelectorAll('img')).filter((i) => photoSrcs.has(i.getAttribute('src') ?? ''))
   return {

@@ -1,12 +1,14 @@
 // 查看模板的模块：每个模块配预览和标准名称（自动识别，可以改），保存后套用模板时按名称取模块。
 // 改过的名称按模块结构记住，其他模板、组件里同样的模块也会沿用。
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { normalizeBlocks } from '../core/blocks'
+import { knownRatios } from '../core/imageRatios'
 import { guessTemplateRoles, roleDef, type RoleId } from '../core/roles'
 import type { Block } from '../core/types'
 import { api, type Template } from './api'
 import { LazyPreview } from './ComponentLibrary'
 import { parseDoc } from './componentActions'
+import { measureRatios } from './measureRatios'
 import { Modal } from './Modal'
 import { RoleSelect } from './RoleSelect'
 import { recalledRole, rememberRoles, useRoleMemory } from './roleMemory'
@@ -30,8 +32,15 @@ export function TemplateModules({ template, onClose, onSaved }: { template: Temp
   const notify = useStore((s) => s.notify)
   const memV = useRoleMemory()
   const blocks = useMemo(() => normalizeBlocks(template.blocks), [template])
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 名称记忆载入后重新识别
-  const initial = useMemo(() => templateRoles(template, blocks), [template, blocks, memV])
+  // 量过模块里图片的原图比例后重新识别：公众号里 PNG 格式的照片不会被当成花边（识别成“分割装饰”）
+  const [measured, setMeasured] = useState(0)
+  useEffect(() => {
+    let live = true
+    measureRatios(blocks, knownRatios()).then((r) => live && Object.keys(r).length && setMeasured((n) => n + 1))
+    return () => { live = false }
+  }, [blocks])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 名称记忆载入、图片比例量完后重新识别
+  const initial = useMemo(() => templateRoles(template, blocks), [template, blocks, memV, measured])
   const [edited, setEdited] = useState<Record<number, RoleId>>({})
   const roles = initial.roles.map((r, i) => edited[i] ?? r)
   const [busy, setBusy] = useState(false)

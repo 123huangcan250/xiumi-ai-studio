@@ -13,13 +13,15 @@ import { displayHtml } from '../core/images'
 import { buildDoc, RECIPES } from '../core/layouts'
 import { normalizeOutline, parseArticle, type Outline } from '../core/outline'
 import { aiPlaceRequest, checkPlan, fixedPlacements, normalizeAiPlacements, rulePlacements, type Crowd, type PhotoUnit, type PlanCheck } from '../core/photoPlan'
-import { extractSlots } from '../core/slots'
 import { copyTexts, findSamples, sampleSources, samplesToClear, scrubSamples, type Sample, type SampleChoice } from '../core/templateCheck'
 import { templateTheme } from '../core/templateFill'
 import { rememberKit, type TemplateMemory } from '../core/templateMemory'
-import type { Block, Doc } from '../core/types'
+import type { Doc } from '../core/types'
 import { api, assetRef, type AiStatus, type Asset, type Template } from './api'
 import { BlockTuner } from './BlockTuner'
+import { HeadingEditor } from './HeadingEditor'
+import { measureRatios } from './measureRatios'
+import { knownRatios } from '../core/imageRatios'
 import { DraftLengthPanel } from './DraftLength'
 import { builtinCandidate, KitMatch } from './KitMatch'
 import { chosenOf, kitCandidates, KitPicker, layoutOptions, resolveKit, useComponents, type Candidate, type KitChoice } from './KitPicker'
@@ -71,35 +73,6 @@ interface KitRun {
   usedAi: boolean
 }
 
-/** 测量模块里图片的高宽比：新照片按原比例裁切，细长的花边图不会被当成照片位 */
-async function measureRatios(blocks: Block[], known: Record<string, number> = {}): Promise<Record<string, number>> {
-  const srcs = new Set<string>()
-  for (const b of blocks) if (b.type === 'html') for (const s of extractSlots(b.props.html)) if (s.kind === 'image' && s.src && !(s.src in known)) srcs.add(s.src)
-  const out: Record<string, number> = {}
-  await Promise.all(
-    [...srcs].slice(0, 120).map(
-      (src) =>
-        new Promise<void>((resolve) => {
-          const img = new Image()
-          img.referrerPolicy = 'no-referrer'
-          const timer = setTimeout(resolve, 6000)
-          img.onload = () => {
-            // 原图很小的是图标：记为 0，不当作照片位
-            if (img.naturalWidth) out[src] = img.naturalWidth < 300 ? 0 : img.naturalHeight / img.naturalWidth
-            clearTimeout(timer)
-            resolve()
-          }
-          img.onerror = () => {
-            clearTimeout(timer)
-            resolve()
-          }
-          img.src = src
-        }),
-    ),
-  )
-  return out
-}
-
 const HINTS = ['清华风格，庄重典雅', '科技感，冷静理性', '温暖人文，纸质感', '高级杂志感，大留白', '青春活泼，明快配色', '国风雅致']
 
 export function ImportWizard({ onClose, initialText, initialImages, initialTemplates }: { onClose: () => void; initialText?: string; initialImages?: Asset[]; initialTemplates?: string[] }) {
@@ -126,7 +99,11 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
   const [tuning, setTuning] = useState(false)
   /** 锁定的版块：role:标准名称、place:照片组 */
   const [locks, setLocks] = useState<Set<string>>(new Set())
-  const memV = useRoleMemory()
+  const roleMem = useRoleMemory()
+  // 模板里图片的原图比例量完后，模块名称要重新识别（PNG 格式的照片不能当花边）
+  const [arranging, setArranging] = useState(false)
+  const [ratioV, setRatioV] = useState(0)
+  const memV = roleMem * 1000 + ratioV
   /** 模板原有的示例文字清掉还是保留：本次的选择，同时记在模板上 */
   const [sampleChoice, setSampleChoice] = useState<SampleChoice>({})
   const [samplesOpen, setSamplesOpen] = useState(false)
@@ -189,6 +166,12 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
   }
 
   const refreshTemplates = () => api.templates().then(setTemplates).catch(() => {})
+  useEffect(() => {
+    if (!templates.length) return
+    let live = true
+    measureRatios(templates.flatMap((t) => normalizeBlocks(t.blocks)), knownRatios()).then((r) => live && Object.keys(r).length && setRatioV((n) => n + 1))
+    return () => { live = false }
+  }, [templates])
   useEffect(() => {
     api.aiStatus().then(setAi).catch(() => setAi(null))
     refreshTemplates()
@@ -713,6 +696,7 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
                   正文 {text.replace(/\s/g, '').length} 字 · 图片 {images.length} 张
                   {counts.some(Boolean) && ` · ${counts.map((c, i) => (c ? `${['一', '二', '三'][i]}级标题 ${c}` : '')).filter(Boolean).join('、')}`}
                 </span>
+                {text.trim() && <button className="link" onClick={() => setArranging(true)} data-testid="arrange-text">自己安排标题</button>}
                 {images.length > 0 && <button className="link" onClick={() => { setImages([]); setGroups([]); setAnchors({}) }}>清空图片</button>}
               </div>
               <KitPicker templates={templates} picked={picked} setPicked={setPicked} pickedComps={pickedComps} setPickedComps={setPickedComps} choice={choice} setChoice={setChoice} comps={comps} extra={liveExtra} fits={fits} onCheck={setChecking} />
@@ -741,8 +725,19 @@ export function ImportWizard({ onClose, initialText, initialImages, initialTempl
                   onClose={() => setChecking(null)}
                 />
               )}
+              {arranging && (
+                <HeadingEditor
+                  text={text}
+                  onClose={() => setArranging(false)}
+                  onApply={(t) => {
+                    setText(t)
+                    setArranging(false)
+                    notify('已按你的安排更新标题')
+                  }}
+                />
+              )}
               {kitMode && needs.length > 0 && (
-                <KitMatch needs={needs} kit={kit} cands={cands} choice={choice} templates={pickedTemplates} comps={comps} alert={reviewing} onUse={addCandidate} onFlatten={flatten} />
+                <KitMatch copy={copyNow} onArrange={() => setArranging(true)} needs={needs} kit={kit} cands={cands} choice={choice} templates={pickedTemplates} comps={comps} alert={reviewing} onUse={addCandidate} onFlatten={flatten} />
               )}
               <div className="ai-box">
                 <label className="check">

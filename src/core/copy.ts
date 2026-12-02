@@ -1,6 +1,6 @@
 // 文案结构：带标题级别的推文文稿（Markdown：# 推文标题，## 一级标题，### 二级标题，#### 三级标题）。
 // 套用模板时按这个结构逐项取模块；照片可以指定放在某一句话后面。
-import { parseArticle } from './outline'
+import { parseArticle, TITLE_LABEL_RE } from './outline'
 
 export type CopyItem =
   | { id: string; kind: 'heading'; level: number; text: string }
@@ -19,7 +19,7 @@ export const LEVEL_NAMES = ['一级标题', '二级标题', '三级标题']
 const CREDIT_RE = /^(文字|文\s*字|文案|图片|摄影|供图|编辑|排版|审核|责编|供稿|来源|美编|校对|活动组织|策划|文|图)\s*[：:|丨/｜]/
 const SUBTITLE_RE = /^(副标题|导语标题)\s*[：:]\s*/
 /** 也接受“【一级标题】xxx”这种写法 */
-const LABELED_RE = /^[【[]\s*([一二三])级标题\s*[】\]]\s*/
+export const LABELED_RE = /^[【[]\s*([一二三])级标题\s*[】\]]\s*/
 
 const stripBold = (s: string) => s.replace(/^\*\*(.+)\*\*$/, '$1').trim()
 
@@ -41,7 +41,7 @@ export function parseCopy(input: string): Copy {
       else copy.items.push({ id: id(), kind: 'heading', level: 1, text: stripBold(h[2]) })
     } else if (h) copy.items.push({ id: id(), kind: 'heading', level: depths.indexOf(h[1].length) + 1, text: stripBold(h[2]) })
     else if (labeled) copy.items.push({ id: id(), kind: 'heading', level: '一二三'.indexOf(labeled[1]) + 1, text: stripBold(line.slice(labeled[0].length)) })
-    else if (!copy.title && i === 0) copy.title = line
+    else if (!copy.title && i === 0) copy.title = line.replace(TITLE_LABEL_RE, '')
     else if (SUBTITLE_RE.test(line) && !copy.items.length) copy.subtitle = line.replace(SUBTITLE_RE, '')
     else if (/^>/.test(line)) {
       const t = line.replace(/^>\s*/, '')
@@ -56,7 +56,7 @@ export function parseCopy(input: string): Copy {
 
 /** 没有级别标记的文稿：沿用原有的规则识别，章节标题都算一级 */
 function fromOutline(text: string): Copy {
-  const o = parseArticle(text)
+  const o = parseArticle(text, { keepEmpty: true })
   const copy: Copy = { title: o.title, subtitle: o.subtitle, items: [], credits: o.ending.author ? o.ending.author.split('\n') : [] }
   let n = 0
   const id = () => `P${++n}`
@@ -106,7 +106,8 @@ const norm = (s: string) => s.replace(/\*\*/g, '').replace(/[\s"'“”‘’「
 export function findAnchor(copy: Copy, sentence: string): string {
   const s = norm(sentence)
   if (!s) return ''
-  const hit = copy.items.find((i) => norm(i.text).includes(s))
+  // 整句相同的优先（标题常常只有两三个字，不能被前面碰巧包含这几个字的正文抢走）
+  const hit = copy.items.find((i) => norm(i.text) === s) ?? copy.items.find((i) => norm(i.text).includes(s))
   return hit?.id ?? ''
 }
 
