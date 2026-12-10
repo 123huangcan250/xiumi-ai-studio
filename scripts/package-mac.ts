@@ -64,12 +64,12 @@ cpSync(join(ROOT, 'THIRD_PARTY_NOTICES.md'), join(RES, 'THIRD_PARTY_NOTICES.md')
 // ---------- 2. sharp（macOS 原生库）与 DOM 运行时 ----------
 step('复制 macOS 版 sharp 与 DOM 运行时依赖')
 const modules = join(RES, 'app', 'node_modules')
-copyRuntimeDependencies(['sharp', 'isomorphic-dompurify'], ROOT, modules)
 // sharp 的可选依赖里各平台原生库都有：只保留 macOS 两种 CPU 的
-const imgDir = join(modules, 'sharp', 'node_modules', '@img')
-const keep = ['sharp-darwin-arm64', 'sharp-darwin-x64', 'sharp-libvips-darwin-arm64', 'sharp-libvips-darwin-x64', 'colour']
-for (const name of existsSync(imgDir) ? readdirSync(imgDir) : []) if (!keep.includes(name)) rmSync(join(imgDir, name), { recursive: true, force: true })
-for (const name of keep.slice(0, 4)) if (!existsSync(join(imgDir, name, 'package.json'))) throw new Error(`缺少 @img/${name}：执行 pnpm install（需要安装各平台的 sharp 原生库）`)
+const keep = ['sharp-darwin-arm64', 'sharp-darwin-x64', 'sharp-libvips-darwin-arm64', 'sharp-libvips-darwin-x64', 'colour'].map((name) => `@img/${name}`)
+const copied = copyRuntimeDependencies(['sharp', 'isomorphic-dompurify'], ROOT, modules, {
+  include: (name) => !name.startsWith('@img/') || keep.includes(name),
+})
+for (const name of keep.slice(0, 4)) if (!copied.has(name)) throw new Error(`缺少 ${name}：执行 pnpm install（需要安装各平台的 sharp 原生库）`)
 
 // ---------- 3. Node.js 运行时（两种 CPU） ----------
 for (const arch of ['arm64', 'x64'] as const) {

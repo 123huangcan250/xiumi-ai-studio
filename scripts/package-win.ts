@@ -88,12 +88,13 @@ copyFileSync(join(ROOT, 'THIRD_PARTY_NOTICES.md'), join(OUT, 'THIRD_PARTY_NOTICE
 
 // ---------- 4. sharp / DOM runtime 运行时 ----------
 step('Copy sharp and DOM runtime dependencies')
-const copied = copyRuntimeDependencies(['sharp', 'isomorphic-dompurify'], ROOT, join(APP, 'node_modules'))
-console.log(`  ${[...copied.keys()].join('、')}`)
-if (!copied.has('@img/sharp-win32-x64')) throw new Error('缺少 @img/sharp-win32-x64：请在 Windows x64 上执行 pnpm install')
 // sharp 的可选依赖里装了所有平台的原生库（每个约 15–20 MB）：Windows 版只需要 win32-x64
-const imgDir = join(APP, 'node_modules', 'sharp', 'node_modules', '@img')
-for (const name of existsSync(imgDir) ? readdirSync(imgDir) : []) if (name !== 'sharp-win32-x64' && name !== 'colour') rmSync(join(imgDir, name), { recursive: true, force: true })
+const WIN_IMG = ['@img/sharp-win32-x64', '@img/colour']
+const copied = copyRuntimeDependencies(['sharp', 'isomorphic-dompurify'], ROOT, join(APP, 'node_modules'), {
+  include: (name) => !name.startsWith('@img/') || WIN_IMG.includes(name),
+})
+console.log(`  ${copied.size} 个包：${[...copied].join('、')}`)
+if (!copied.has('@img/sharp-win32-x64')) throw new Error('缺少 @img/sharp-win32-x64：请在 Windows x64 上执行 pnpm install')
 
 // ---------- 5. Node.js 运行时 ----------
 step(`准备 Node.js ${NODE_VERSION} 运行时`)
@@ -220,6 +221,16 @@ step('压缩为 zip')
 function listFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? listFiles(join(dir, e.name)) : [join(dir, e.name)]))
 }
+// Windows 自带解压（资源管理器「全部解压」、Expand-Archive）受 260 字符路径上限约束，且「全部解压」默认再套一层同名文件夹。
+// zip 条目名留到 150 字符以内，给解压目标（如 C:\Users\<用户名>\Downloads\<包名>\）留出 110 字符。
+const MAX_ENTRY = 150
+const zipEntries = listFiles(OUT).map((file) => ({ file, name: `${NAME}/${relative(OUT, file).split(sep).join('/')}` }))
+const tooLong = zipEntries.filter((e) => e.name.length > MAX_ENTRY)
+const longest = zipEntries.reduce((a, b) => (b.name.length > a.name.length ? b : a))
+console.log(`  最长条目 ${longest.name.length} 字符：${longest.name}`)
+if (tooLong.length) {
+  throw new Error(`${tooLong.length} 个 zip 条目超过 ${MAX_ENTRY} 字符，Windows 自带解压会失败：\n${tooLong.slice(0, 10).map((e) => `  ${e.name.length}  ${e.name}`).join('\n')}`)
+}
 const zipPath = `${OUT}.zip`
 await new Promise<void>((resolve, reject) => {
   const ws = createWriteStream(zipPath)
@@ -228,8 +239,7 @@ await new Promise<void>((resolve, reject) => {
     ws.write(chunk)
     if (final) ws.end(resolve)
   })
-  for (const file of listFiles(OUT)) {
-    const name = `${NAME}/${relative(OUT, file).split(sep).join('/')}`
+  for (const { file, name } of zipEntries) {
     const f = new ZipDeflate(name, { level: 6 })
     zip.add(f)
     f.push(readFileSync(file), true)
