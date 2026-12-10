@@ -91,6 +91,9 @@ step('Copy sharp and DOM runtime dependencies')
 const copied = copyRuntimeDependencies(['sharp', 'isomorphic-dompurify'], ROOT, join(APP, 'node_modules'))
 console.log(`  ${[...copied.keys()].join('、')}`)
 if (!copied.has('@img/sharp-win32-x64')) throw new Error('缺少 @img/sharp-win32-x64：请在 Windows x64 上执行 pnpm install')
+// sharp 的可选依赖里装了所有平台的原生库（每个约 15–20 MB）：Windows 版只需要 win32-x64
+const imgDir = join(APP, 'node_modules', 'sharp', 'node_modules', '@img')
+for (const name of existsSync(imgDir) ? readdirSync(imgDir) : []) if (name !== 'sharp-win32-x64' && name !== 'colour') rmSync(join(imgDir, name), { recursive: true, force: true })
 
 // ---------- 5. Node.js 运行时 ----------
 step(`准备 Node.js ${NODE_VERSION} 运行时`)

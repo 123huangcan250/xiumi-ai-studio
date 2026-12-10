@@ -206,7 +206,7 @@ export function DataModal({ info, onClose }: { info: AppInfo | null; onClose: ()
       <p>
         <code>{info?.envFile}</code>
       </p>
-      {info?.canOpenFolder && <button onClick={() => open('env')}>{info.envExists ? '用记事本打开配置文件' : '创建并打开配置文件'}</button>}
+      {info?.canOpenFolder && <button onClick={() => open('env')}>{info.envExists ? '打开配置文件' : '创建并打开配置文件'}</button>}
 
       {busy && <p className="hint">{busy}</p>}
       {info && <p className="hint">版本 {info.version}{info.packaged ? '' : '（源码运行）'}</p>}

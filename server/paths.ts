@@ -32,7 +32,9 @@ function loadEnv(file: string) {
 if (!PACKAGED) loadEnv(join(ROOT, '.env'))
 
 /** 打包版的默认数据目录：%LOCALAPPDATA%\XIUMI AI Studio */
-export function defaultUserDataDir(env: NodeJS.ProcessEnv = process.env): string {
+export function defaultUserDataDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  // macOS：~/Library/Application Support/XIUMI AI Studio（应用包本身只读）
+  if (platform === 'darwin') return join(env.HOME || homedir(), 'Library', 'Application Support', 'XIUMI AI Studio')
   const base = env.LOCALAPPDATA || (env.APPDATA ? join(env.APPDATA, '..', 'Local') : join(homedir(), 'AppData', 'Local'))
   return join(base, 'XIUMI AI Studio')
 }

@@ -112,7 +112,7 @@ app.get('/api/app/info', (_req, res) => {
     envExists: existsSync(DATA_ENV),
     logDir: LOG_DIR,
     canQuit: !!opts.onQuit,
-    canOpenFolder: process.platform === 'win32',
+    canOpenFolder: process.platform === 'win32' || process.platform === 'darwin',
   })
 })
 /** 在资源管理器中打开数据/日志文件夹，或用记事本打开公众号配置文件（不存在时创建只有说明的模板） */
@@ -126,8 +126,10 @@ app.post('/api/app/open', h(async (req, res) => {
     if (!existsSync(path)) await writeFile(path, ENV_TEMPLATE, { encoding: 'utf8', flag: 'wx' }).catch(() => {})
   } else throw Object.assign(new Error('未知的目标'), { status: 400 })
   await mkdir(target === 'env' ? DATA : path, { recursive: true })
-  if (process.platform !== 'win32') return res.json({ opened: false, path })
-  spawn(target === 'env' ? 'notepad.exe' : 'explorer.exe', [path], { detached: true, stdio: 'ignore' }).unref()
+  // macOS：访达打开文件夹，“文本编辑”打开配置文件
+  if (process.platform === 'darwin') spawn('open', target === 'env' ? ['-e', path] : [path], { detached: true, stdio: 'ignore' }).unref()
+  else if (process.platform === 'win32') spawn(target === 'env' ? 'notepad.exe' : 'explorer.exe', [path], { detached: true, stdio: 'ignore' }).unref()
+  else return res.json({ opened: false, path })
   res.json({ opened: true, path })
 }))
 app.post('/api/app/quit', (_req, res) => {

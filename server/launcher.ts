@@ -72,8 +72,10 @@ export async function listenOnFreePort(server: Server, ports: number[]): Promise
 
 export function openBrowser(url: string) {
   if (process.env.XIUMI_NO_BROWSER === '1') return
-  // rundll32 交给系统默认浏览器打开，不经过命令行解析，URL 不会被拆开
-  spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
+  // rundll32 / open 交给系统默认浏览器打开，不经过命令行解析，URL 不会被拆开
+  if (process.platform === 'darwin') spawn('open', [url], { detached: true, stdio: 'ignore' }).unref()
+  else if (process.platform === 'win32') spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
+  else spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref()
 }
 
 function preferredPorts(): number[] {

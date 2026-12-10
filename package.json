@@ -20,7 +20,9 @@
     "probe": "tsx scripts/make-xiumi-probe.ts",
     "package:win": "tsx scripts/package-win.ts",
     "verify:package": "tsx scripts/verify-package.ts",
-    "e2e:package": "cross-env E2E_TARGET=packaged node --import isomorphic-dompurify node_modules/@playwright/test/cli.js test"
+    "e2e:package": "cross-env E2E_TARGET=packaged node --import isomorphic-dompurify node_modules/@playwright/test/cli.js test",
+    "package:installer": "tsx scripts/package-win-installer.ts",
+    "package:mac": "tsx scripts/package-mac.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

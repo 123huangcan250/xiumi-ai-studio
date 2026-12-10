@@ -1,0 +1,43 @@
+XIUMI AI Studio {{VERSION}} · macOS 版（Apple 芯片和 Intel 通用，需要 macOS 11 或更新）
+==========================================
+
+【安装】
+1. 双击下载的 zip 解压，得到「XIUMI AI Studio.app」。
+2. 把它拖进「应用程序」文件夹。
+
+【第一次打开】
+程序没有 Apple 开发者签名，第一次打开会被系统拦下，按下面任意一种方法放行（只需一次）：
+- 方法一：在「应用程序」里双击它，看到“无法打开”的提示后点「完成」；
+  然后打开「系统设置 → 隐私与安全性」，在页面下方找到 XIUMI AI Studio，点「仍要打开」，输入密码确认。
+- 方法二：打开「终端」，粘贴下面这行后回车（去掉下载带来的隔离标记）：
+  xattr -dr com.apple.quarantine "/Applications/XIUMI AI Studio.app"
+
+【使用】
+双击「XIUMI AI Studio」，几秒后浏览器会自动打开编辑器（推荐 Safari 或 Chrome）。
+程序在后台运行，没有窗口；再次双击会直接打开已有的页面，不会重复启动。
+
+【退出】
+点编辑器右上角「⏻ 退出」。
+
+【数据保存在哪里】
+~/Library/Application Support/XIUMI AI Studio
+（编辑器工具栏「💾 数据」里可以看到完整路径，并一键在访达中打开。）
+项目、历史版本、模板、组件、主题、素材和 AI 设置都在这里，删除或更新应用不会删除这些数据。
+在“访达”里按 Shift+Command+G，粘贴上面的路径即可找到。
+
+【备份与换电脑】
+「💾 数据」→「下载备份（zip）」；在新电脑上「从备份恢复」。Windows 版和 Mac 版的备份可以互相恢复。
+备份不含 AI 密钥和公众号 AppSecret，恢复后需要重新填写。
+
+【可选配置】
+- AI 模型：工具栏「⚙ AI 模型」填写服务商的 API 密钥（需要联网，费用按服务商计）。
+- 公众号草稿箱：「💾 数据」→「公众号接口」打开配置文件，填写 AppID/AppSecret，保存后退出并重新打开程序。
+
+【更新】
+用新版本的「XIUMI AI Studio.app」替换「应用程序」里的旧版本即可，数据自动沿用。
+
+【遇到问题】
+- 启动失败时会弹窗显示原因；日志在数据目录的 logs 文件夹（launcher.log 和按日期的日志，不含密钥）。
+- 端口被占用时会自动换用其他端口。
+
+第三方软件许可见 XIUMI AI Studio.app/Contents/Resources 里的 THIRD_PARTY_NOTICES.md 和 app/licenses 文件夹。
