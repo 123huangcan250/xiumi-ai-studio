@@ -24,9 +24,19 @@ if (!existsSync(ZIP)) {
   process.exit(1)
 }
 
+/**
+ * 调用系统自带的 Windows PowerShell 5.1。从 PowerShell 7 里启动时（例如 GitHub Actions 的 pwsh 步骤），
+ * 继承的 PSModulePath 会让 5.1 加载 7 的模块：Expand-Archive 因此报错，而且 -Command 仍以 0 退出。
+ * 去掉 PSModulePath 让 5.1 用自己的默认模块路径，出错时以非 0 退出。
+ */
+function windowsPowerShell(command: string, env: Record<string, string>, stdio: 'inherit' | 'pipe' = 'pipe'): string {
+  const { PSModulePath: _ignored, ...rest } = process.env
+  return execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; ${command}`], { env: { ...rest, ...env }, encoding: 'utf8', stdio })?.trim() ?? ''
+}
+
 // 用 Windows 自带的解压（PowerShell Expand-Archive）解压交付的 zip，和队员的操作一致
 const BASE = mkdtempSync(join(tmpdir(), 'xiumi 验证 '))
-execFileSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath $env:XZIP -DestinationPath $env:XDST`], { env: { ...process.env, XZIP: ZIP, XDST: join(BASE, '程序 文件夹') }, stdio: 'inherit' })
+windowsPowerShell('Expand-Archive -LiteralPath $env:XZIP -DestinationPath $env:XDST', { XZIP: ZIP, XDST: join(BASE, '程序 文件夹') }, 'inherit')
 const DIR = join(BASE, '程序 文件夹', NAME)
 const EXE = join(DIR, 'XIUMI AI Studio.exe')
 const LOCAL = join(BASE, '本地 应用数据')
@@ -138,7 +148,7 @@ const a = await start()
 await check('zip 解压后文件齐全，exe 带版本信息', () => {
   for (const f of ['XIUMI AI Studio.exe', '使用说明.txt', 'THIRD_PARTY_NOTICES.md', 'app/server.cjs', 'app/dist/index.html', 'app/samples/activity.txt', 'app/licenses/THIRD_PARTY_LICENSES.txt', 'app/licenses/Node.js-LICENSE.txt']) assert(existsSync(join(DIR, f)), `缺少 ${f}`)
   assert(existsSync(sharpNativePackage(DIR)), '缺少可从打包 Sharp 解析的原生依赖')
-  const v = execFileSync('powershell', ['-NoProfile', '-Command', '(Get-Item -LiteralPath $env:XEXE).VersionInfo.ProductName + " " + (Get-Item -LiteralPath $env:XEXE).VersionInfo.FileVersion'], { env: { ...process.env, XEXE: EXE }, encoding: 'utf8' }).trim()
+  const v = windowsPowerShell('(Get-Item -LiteralPath $env:XEXE).VersionInfo.ProductName + " " + (Get-Item -LiteralPath $env:XEXE).VersionInfo.FileVersion', { XEXE: EXE })
   assert(v.startsWith('XIUMI AI Studio'), v)
   return v
 })
