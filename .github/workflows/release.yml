@@ -1,0 +1,116 @@
+# 自动打包并发布：Windows 便携版 zip、Windows 安装程序、macOS 应用。
+#
+# 发新版本：
+#   1. 改 package.json 的 version（例如 0.2.1），提交
+#   2. git tag v0.2.1 && git push origin main v0.2.1
+#   → 本工作流打包、跑 verify:package，然后建 GitHub Release「XIUMI AI Studio 0.2.1」并上传安装包。
+#
+# 也可以在 GitHub 网页 Actions → Release → Run workflow 手动运行：
+#   publish 不勾：只打包，安装包在本次运行的 Artifacts 里下载（保留 14 天），用来试包。
+#   publish 勾上：用 package.json 的版本号建 tag v<版本> 并发布（tag 已存在则覆盖上传同名文件）。
+#
+# Mac 应用也在 Windows 上生成（scripts/package-mac.ts 本来就这样做），所以只需要一台 Windows 机器。
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: '发布到 GitHub Release（不勾只打包试用）'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # 建 Release、上传安装包
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.19.0'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12.6.0
+
+      - name: 读取版本号并核对 tag
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne $tag) {
+            throw "tag $env:GITHUB_REF_NAME 与 package.json 的版本 $version 不一致：先改 version 再打 tag"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      # --force：连同其他平台的 sharp 原生库一起装上（Mac 应用需要 darwin-arm64/x64 两种）
+      - run: pnpm install --frozen-lockfile --force
+
+      - name: Windows 便携版
+        run: pnpm package:win
+      - name: 验证便携版（解压、启动、25 项检查）
+        run: pnpm verify:package
+      - name: Windows 安装程序
+        run: pnpm package:installer --reuse
+      - name: macOS 应用
+        run: pnpm package:mac --reuse
+
+      - name: 列出产物
+        id: files
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          $files = @(
+            "release/XIUMI-AI-Studio-$v-Setup.exe",
+            "release/XIUMI-AI-Studio-$v-win-x64.zip",
+            "release/XIUMI-AI-Studio-$v-mac.zip",
+            "release/SHA256SUMS.txt"
+          )
+          foreach ($f in $files) { if (-not (Test-Path $f)) { throw "缺少 $f" } }
+          Get-Item $files | Format-Table Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+          Get-Content release/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: XIUMI-AI-Studio-${{ steps.version.outputs.version }}
+          path: |
+            release/*.exe
+            release/*.zip
+            release/SHA256SUMS.txt
+            release/verify-report.md
+          compression-level: 0
+          retention-days: 14
+
+      - name: 发布到 GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $assets = @(
+            "release/XIUMI-AI-Studio-$env:VERSION-Setup.exe",
+            "release/XIUMI-AI-Studio-$env:VERSION-win-x64.zip",
+            "release/XIUMI-AI-Studio-$env:VERSION-mac.zip",
+            "release/SHA256SUMS.txt"
+          )
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @assets --clobber
+          } else {
+            gh release create $env:TAG @assets --target $env:GITHUB_SHA --title "XIUMI AI Studio $env:VERSION" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release 发布失败' }
